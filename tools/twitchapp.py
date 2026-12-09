@@ -1,5 +1,5 @@
 # Reads files from a Twitch build: an unzipped Payload/Twitch.app (or the folder holding Payload), or the .ipa itself.
-import glob, os, plistlib, zipfile
+import glob, os, plistlib, zipfile, zlib
 
 
 class TwitchApp:
@@ -29,8 +29,8 @@ class TwitchApp:
         try:
             if self.zip: return self.zip.read(self.root + rel)
             with open(os.path.join(self.root, rel), 'rb') as f: return f.read()
-        except (KeyError, OSError):
-            raise SystemExit('%s: %s not found in the app (did Twitch move it?)' % (self.path, rel))
+        except (KeyError, OSError, zipfile.BadZipFile, zlib.error):
+            raise SystemExit('%s: %s is missing or damaged in the app (did Twitch move it?)' % (self.path, rel))
 
     def list(self):
         """Every file's path relative to the .app, with / separators."""

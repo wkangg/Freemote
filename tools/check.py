@@ -13,10 +13,10 @@ Audits (exit 1 if any fails):
   5. Changed queries: the text of the GQL documents Freemote rewrites or answers matches tools/known-queries.json.
      After reviewing a change, accept it with --update.
   6. Built dylib: when the input is a patched IPA with Freemote.dylib (or --dylib is given, a .dylib or .deb), the
-     commit it was built from (FREEMOTE_VERSION's +<hash>) has the same src/ and Makefile as this checkout, uncommitted
-     and new files included, so it isn't a stale build.
+     commit it was built from (FREEMOTE_VERSION's +<hash>) has the same src/ and Makefile as this checkout, so it isn't
+     a stale build. A build from uncommitted changes (+<hash>-dirty) fails.
 """
-import argparse, difflib, glob, io, json, os, re, struct, subprocess, sys, tarfile, time
+import argparse, difflib, glob, io, json, lzma, os, re, struct, subprocess, sys, tarfile, time, zlib
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 from objcdump import MachO
@@ -359,35 +359,52 @@ def main():
 
 
 def stale_check(dylib):
-    """The commit the dylib was built from (FREEMOTE_VERSION is "<version>+<hash>", shown in Settings), or
-    'ERROR <why>' when it's unknown or the tweak's sources changed since."""
+    """The commit the dylib was built from (FREEMOTE_VERSION, "<version>+<hash>[-dirty]", shown in Settings), or
+    'ERROR <why>' when it's unknown, was built from uncommitted changes, or the tweak's sources changed since."""
+    try:
+        m = MachO(dylib)
+    except Exception: return 'ERROR not a Mach-O dylib'
+    if any(fileoff + filesize > len(m.d) for _, _, fileoff, filesize in m.segs): return 'ERROR it\'s truncated'
+    # "Freemote 1.0.0+abc1234" (Settings) or "Freemote/1.0.0+abc1234" (User-Agent); no "+<hash>" without git
+    marker = re.search(rb'Freemote[ /]\d[\w.~]*(?:\+([0-9a-f]{7,40})(-dirty)?)?(?=\x00)', dylib)
+    if not marker: return 'ERROR no "Freemote <version>+<commit>" build marker in it'
+    if not marker.group(1): return 'ERROR built without git, so its source is unknown'
+    h = marker.group(1).decode()
+    if marker.group(2): return 'ERROR built from uncommitted changes on top of %s, so its source is unknown' % h
     def git(*args):
-        return subprocess.run(['git', '-C', REPO] + list(args), capture_output=True, text=True)
+        try: return subprocess.run(['git', '-C', REPO] + list(args), capture_output=True, text=True)
+        except OSError: return None
+    if not git('--version'): return 'ERROR git isn\'t installed, so the build commit can\'t be compared'
+    if git('rev-parse', '--git-dir').returncode: return 'ERROR %s isn\'t a git checkout' % REPO
+    if git('rev-parse', '--verify', '--quiet', h + '^{commit}').returncode:
+        return 'ERROR built from %s, which this clone doesn\'t have (git fetch?)' % h
     paths = ['src', 'Makefile']
-    try: git('--version')
-    except OSError: return 'ERROR git isn\'t installed, so the build commit can\'t be compared'
-    for h in dict.fromkeys(m.decode() for m in re.findall(rb'Freemote[ /][0-9][\w.~-]*\+([0-9a-f]{7,40})\b', dylib)):
-        if git('rev-parse', '--verify', '--quiet', h + '^{commit}').returncode: continue
-        # New files the Makefile's wildcards would build aren't in git diff until they're added
-        changed = git('diff', '--name-only', h, '--', *paths).stdout.split() + \
-            git('ls-files', '--others', '--exclude-standard', '--', *paths).stdout.split()
-        if changed: return 'ERROR built from %s, but these changed since: %s' % (h, ', '.join(changed))
-        return h
-    return 'ERROR no build commit of this repo found in it (built elsewhere, or git fetch needed)'
+    diff = git('diff', '--name-only', h, '--', *paths)
+    # New files the Makefile's wildcards would build aren't in git diff until they're added
+    untracked = git('ls-files', '--others', '--exclude-standard', '--', *paths)
+    if diff.returncode or untracked.returncode: return 'ERROR git failed: ' + (diff.stderr or untracked.stderr).strip()
+    changed = diff.stdout.split() + untracked.stdout.split()
+    if changed: return 'ERROR built from %s, but these changed since: %s' % (h, ', '.join(changed))
+    return h
 
 
 def dylib_from_deb(path):
     """The Freemote.dylib inside a .deb (an ar archive with data.tar.*)."""
     with open(path, 'rb') as f: d = f.read()
+    if not d.startswith(b'!<arch>\n'): sys.exit('ERROR: %s isn\'t a .deb (ar archive)' % path)
     o = 8
-    while o < len(d):
-        name, size = d[o:o + 16].decode().strip(), int(d[o + 48:o + 58])
-        if name.startswith('data.tar'):
-            with tarfile.open(fileobj=io.BytesIO(d[o + 60:o + 60 + size])) as t:
-                for m in t.getmembers():
-                    if m.isfile() and os.path.basename(m.name) == 'Freemote.dylib':
-                        return t.extractfile(m).read()
-        o += 60 + size + (size & 1)
+    try:
+        while o + 60 <= len(d):
+            name, size = d[o:o + 16].decode().strip(), int(d[o + 48:o + 58])
+            if o + 60 + size > len(d): raise ValueError('%s is cut short' % name)
+            if name.startswith('data.tar'):
+                with tarfile.open(fileobj=io.BytesIO(d[o + 60:o + 60 + size])) as t:
+                    for m in t.getmembers():
+                        if m.isfile() and os.path.basename(m.name) == 'Freemote.dylib':
+                            return t.extractfile(m).read()
+            o += 60 + size + (size & 1)
+    except (ValueError, EOFError, OSError, lzma.LZMAError, zlib.error, tarfile.TarError) as e:  # OSError: bad gzip
+        sys.exit('ERROR: %s is damaged: %s' % (path, e))
     sys.exit('ERROR: no Freemote.dylib in ' + path)
 
 

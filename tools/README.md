@@ -30,8 +30,9 @@ python -I tools/check.py tv.twitch-32.4.ipa --dylib com.gilesgc.freemote_1.0.0_i
    with `--update`, which stores the text from the build given, and commit the JSON with the version bump.
 6. **Built dylib.** In a patched IPA (`Freemote.dylib`) or with `--dylib` (a `.dylib` or `.deb`): the dylib's build
    commit (the `+<hash>` in `FREEMOTE_VERSION`, shown in Settings) has the same `src/` and `Makefile` as this checkout,
-   uncommitted changes and new files included. A build from a commit this clone doesn't have fails (fetch first).
-   Without a dylib the summary says so.
+   uncommitted changes and new files included. The `Makefile` stamps a build from uncommitted sources `+<hash>-dirty`,
+   and that fails too, as does a build without git, from a commit this clone doesn't have (fetch first), or a truncated
+   or damaged dylib or `.deb`. Without a dylib the summary says so.
 
 When hooks change, update `MEMBERS`, `FIELDS` or `STRINGS` for anything the source parse can't see.
 
