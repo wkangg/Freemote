@@ -1,0 +1,98 @@
+# Compares named Hermes functions (and the closures they create, recursively) between two Twitch versions' main.jsbundle.
+#   python -I tools/hasmdiff.py <old> <new> name1,name2,... [diff lines]
+# old/new: Twitch.app folders, .ipa files, main.jsbundle files or .hasm disassemblies. Anything but a .hasm is
+# disassembled with hbc-disassembler (`pip install hermes-dec`; on PATH, or set HBC_DISASSEMBLER), which takes about 5
+# minutes per bundle; the result is cached in the temp folder by the bundle's hash.
+# "strict" keeps operands (almost always differs: register and cache indices). "loose" is opcode names (Short/Long folded)
+# and strings; it doesn't see object literal keys. Give a line count to print the loose diffs.
+import difflib, hashlib, os, re, shutil, subprocess, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+HDR = re.compile(r'^=> \[Function #(\d+) "([^"]*)" of (\d+) bytes\]')
+
+
+def hasm(path):
+    """A .hasm path for path: itself, or a cached disassembly of its main.jsbundle."""
+    if path.endswith('.hasm'): return path
+    from twitchapp import TwitchApp, is_app
+    if is_app(path):
+        bundle = TwitchApp(path).read('main.jsbundle')
+    else:
+        with open(path, 'rb') as f: bundle = f.read()
+    cache = os.path.join(tempfile.gettempdir(), 'freemote-hasm')
+    os.makedirs(cache, exist_ok=True)
+    digest = hashlib.sha256(bundle).hexdigest()[:16]
+    out = os.path.join(cache, digest + '.hasm')
+    if os.path.exists(out): return out
+    tool = os.environ.get('HBC_DISASSEMBLER') or shutil.which('hbc-disassembler')
+    if not tool: raise SystemExit('hbc-disassembler not found: pip install hermes-dec, or set HBC_DISASSEMBLER')
+    if os.path.exists(tool): tool = os.path.abspath(tool)
+    src = os.path.join(cache, digest + '.jsbundle')
+    with open(src, 'wb') as f: f.write(bundle)
+    print('Disassembling %s (about 5 minutes) into %s' % (path, out), file=sys.stderr)
+    try:
+        subprocess.run([tool, src, out + '.part'], check=True, stdout=subprocess.DEVNULL)
+        os.replace(out + '.part', out)
+    finally:
+        os.remove(src)
+    return out
+
+
+def load(path):
+    funcs, names = {}, {}
+    cur = None
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            if line.startswith('=> [Function'):
+                m = HDR.match(line)
+                cur = int(m.group(1)); funcs[cur] = []
+                names.setdefault(m.group(2), []).append(cur)
+            elif cur is not None and line.startswith('==> '):
+                funcs[cur].append(line[14:].rstrip('\n'))
+    return funcs, names
+
+
+def norm(line, loose):
+    fid = re.search(r'function_id: (\d+)', line)
+    s = re.search(r"# String: '(.*)' \(", line)
+    op = re.sub(r'(Short|Long)>', '>', line.split(':', 1)[0])
+    if loose:
+        out = op + (' ' + s.group(1) if s else '')
+    else:
+        out = re.sub(r'\s+# .*$', '', line)
+        out = re.sub(r'(string_id|function_id|bigint_id): \d+', r'\1', out)
+        out = re.sub(r'Addr(8|32): -?\d+', 'Addr', out)
+        if s: out += ' ' + s.group(1)
+    return out, int(fid.group(1)) if fid else None
+
+
+def body(funcs, fid, loose, depth=0, seen=None):
+    seen = seen if seen is not None else set()
+    if fid in seen or depth > 6: return ['<rec>']
+    seen.add(fid)
+    out = []
+    for line in funcs.get(fid, []):
+        n, child = norm(line, loose)
+        out.append(n)
+        if child is not None:
+            out.append('{'); out += body(funcs, child, loose, depth + 1, seen); out.append('}')
+    return out
+
+
+if __name__ == '__main__':
+    old, new = load(hasm(sys.argv[1])), load(hasm(sys.argv[2]))
+    wanted = sys.argv[3].split(',')
+    for name in wanted:
+        a, b = old[1].get(name, []), new[1].get(name, [])
+        res = []
+        for loose in (False, True):
+            sa = sorted('\n'.join(body(old[0], f, loose)) for f in a)
+            sb = sorted('\n'.join(body(new[0], f, loose)) for f in b)
+            res.append(sa == sb)
+        print('%-28s old %d new %d  strict %s  loose %s' % (name, len(a), len(b), 'same' if res[0] else 'DIFF', 'same' if res[1] else 'DIFF'))
+    if len(sys.argv) > 4:
+        for name in wanted:
+            for fa, fb in zip(old[1].get(name, []), new[1].get(name, [])):
+                diff = list(difflib.unified_diff(body(old[0], fa, True), body(new[0], fb, True), lineterm='', n=2))
+                if diff:
+                    print('=====', name, fa, fb); print('\n'.join(diff[:int(sys.argv[4])]))

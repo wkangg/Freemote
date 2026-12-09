@@ -1,0 +1,53 @@
+# Reads files from a Twitch build: an unzipped Payload/Twitch.app (or the folder holding Payload), or the .ipa itself.
+import glob, os, plistlib, zipfile
+
+
+class TwitchApp:
+    def __init__(self, path):
+        self.path = path
+        self.zip = None
+        if os.path.isfile(path) and zipfile.is_zipfile(path):
+            self.zip = zipfile.ZipFile(path)
+            apps = {n.split('/')[1] for n in self.zip.namelist() if n.startswith('Payload/') and n.count('/') > 1}
+            apps = [a for a in apps if a.endswith('.app')]
+            if len(apps) != 1: raise SystemExit('%s: expected one Payload/*.app, found %s' % (path, apps or 'none'))
+            self.root = 'Payload/%s/' % apps[0]
+            self.names = {n[len(self.root):] for n in self.zip.namelist() if n.startswith(self.root)}
+        else:
+            if not path.endswith('.app'):
+                found = glob.glob(os.path.join(path, 'Payload', '*.app'))
+                if len(found) != 1: raise SystemExit('%s: not an .ipa, a .app folder or a folder with Payload/*.app' % path)
+                path = found[0]
+            if not os.path.isdir(path): raise SystemExit('%s: not found' % path)
+            self.root = path
+
+    def exists(self, rel):
+        return rel in self.names if self.zip else os.path.exists(os.path.join(self.root, rel))
+
+    def read(self, rel):
+        if self.zip: return self.zip.read(self.root + rel)
+        with open(os.path.join(self.root, rel), 'rb') as f: return f.read()
+
+    def frameworks(self):
+        if self.zip:
+            return sorted({n.split('/')[1][:-len('.framework')] for n in self.names
+                           if n.startswith('Frameworks/') and n.split('/')[1].endswith('.framework')})
+        return sorted(os.path.basename(p)[:-len('.framework')] for p in glob.glob(os.path.join(self.root, 'Frameworks', '*.framework')))
+
+    def binary_path(self, image):
+        """'Twitch' is the main binary; anything else is a framework. A name ending in '_' matches the first framework
+        starting with it (Apollo_<hash>_PackageProduct changes with the build)."""
+        if image == 'Twitch': return 'Twitch'
+        if image.endswith('_'):
+            image = next((f for f in self.frameworks() if f.startswith(image)), image)
+        return 'Frameworks/%s.framework/%s' % (image, image)
+
+    def binary(self, image):
+        return self.read(self.binary_path(image))
+
+    def version(self, rel='Info.plist'):
+        return plistlib.loads(self.read(rel)).get('CFBundleShortVersionString')
+
+
+def is_app(path):
+    return path.endswith(('.app', '.ipa')) or (os.path.isdir(path) and bool(glob.glob(os.path.join(path, 'Payload', '*.app'))))
