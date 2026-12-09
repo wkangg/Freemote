@@ -9,6 +9,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 OPERATION = re.compile(rb'(query|mutation|subscription|fragment) ([A-Za-z0-9_]+)[ ({]')
 
 
+def names(data):
+    """'query Name' keys of every GQL operation/fragment in the bytes."""
+    return {m.group(1).decode() + ' ' + m.group(2).decode() for m in OPERATION.finditer(data)}
+
+
+def read(path):
+    with open(path, 'rb') as f: return f.read()
+
+
 def docs(data):
     out = {}
     for m in OPERATION.finditer(data):
@@ -48,4 +57,4 @@ if __name__ == '__main__':
         compare('native (TwitchGraphQLAPI)', old.binary('TwitchGraphQLAPI'), new.binary('TwitchGraphQLAPI'), want)
         compare('React Native (main.jsbundle)', old.read('main.jsbundle'), new.read('main.jsbundle'), want)
     else:
-        compare(os.path.basename(new), open(old, 'rb').read(), open(new, 'rb').read(), want)
+        compare(os.path.basename(new), read(old), read(new), want)

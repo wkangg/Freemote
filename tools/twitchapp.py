@@ -28,6 +28,12 @@ class TwitchApp:
         if self.zip: return self.zip.read(self.root + rel)
         with open(os.path.join(self.root, rel), 'rb') as f: return f.read()
 
+    def list(self):
+        """Every file's path relative to the .app, with / separators."""
+        if self.zip: return sorted(self.names)
+        return sorted(os.path.relpath(os.path.join(d, f), self.root).replace(os.sep, '/')
+                      for d, _, fs in os.walk(self.root) for f in fs)
+
     def frameworks(self):
         if self.zip:
             return sorted({n.split('/')[1][:-len('.framework')] for n in self.names
@@ -45,8 +51,11 @@ class TwitchApp:
     def binary(self, image):
         return self.read(self.binary_path(image))
 
+    def plist(self, rel='Info.plist'):
+        return plistlib.loads(self.read(rel))
+
     def version(self, rel='Info.plist'):
-        return plistlib.loads(self.read(rel)).get('CFBundleShortVersionString')
+        return self.plist(rel).get('CFBundleShortVersionString')
 
 
 def is_app(path):

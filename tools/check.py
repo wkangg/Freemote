@@ -1,58 +1,45 @@
-# Checks a decrypted Twitch build for everything Freemote hooks, reads or matches at runtime.
-#   python -I tools/check.py <Twitch.app or .ipa>
-# Exits 1 if anything current is missing or changed. "(legacy)" lines are for 31.x, where Tweak.x tries the ObjC path
-# first; MISS is expected there from 32.0 on. Keep the lists in sync with src/.
-import os, plistlib, re, struct, sys
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+#!/usr/bin/env python3
+"""Checks a decrypted Twitch build against Freemote.
+
+    python -I tools/check.py <Twitch .ipa | Payload/Twitch.app | folder with Payload/> [--dylib PATH] [-v] [--update]
+
+Audits (exit 1 if any fails):
+  1. Hook targets: every class and method hooked in src/ (%hook blocks, with their %init class), every
+     objc_getClass/NSClassFromString class, and the members listed in MEMBERS exist in the app (superclasses
+     followed; Kotlin/Native KMPMC* methods via KMPMCKotlinSelectorsHolder, since K/N adds them in +initialize).
+  2. Swift layouts: the stored properties Freemote reads by layout have the expected types and order.
+  3. Emote size vtable: Tweak.x's imageSizeVTableEntries checks, run statically (tools/vtable.py).
+  4. Strings: the GQL operations, persisted query hashes and React Native names Freemote matches.
+  5. Changed queries: the text of the GQL documents Freemote rewrites or answers matches tools/known-queries.json.
+     After reviewing a change, accept it with --update.
+  6. Built dylib: when the input is a patched IPA with Freemote.dylib (or --dylib is given, a .dylib or .deb), it
+     contains every hook target, looked-up class and ivar name in the current source, so it isn't a stale build.
+"""
+import argparse, difflib, glob, io, json, os, re, struct, sys, tarfile, time
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TOOLS)
 from objcdump import MachO
-from fields import records
+from fields import typed_records
+from gql import docs as gql_docs
 from twitchapp import TwitchApp
 import vtable
 
-app = TwitchApp(sys.argv[1])
+REPO = os.path.dirname(TOOLS)
 IMAGES = ['Twitch', 'TwitchKit', 'TwitchCore', 'React', 'ReactNativeDependencies', 'KMPMobileChat', 'Apollo_']
-machos, classes = {}, {}
-for image in IMAGES:
-    if not app.exists(app.binary_path(image)):
-        print('MISS image', image); continue
-    machos[image] = MachO(app.binary(image))
-    for c in machos[image].classes()[0]:
-        if c.get('name'): classes[c['name']] = c
+HOLDER = 'KMPMCKotlinSelectorsHolder'
 
-# Class -> members Freemote hooks or reads: '-sel', '+sel', '.ivar'. Not listed: system classes
-# (__NSURLSessionWebSocketTask, NSTextAttachment, NSURLRequest, NSMutableURLRequest). K/N (KMPMC*) classes add their
-# methods in +[KMPMCBase initialize], so their methods are looked up in KMPMCKotlinSelectorsHolder, which lists every
-# exported Kotlin selector. The KMP chat connection manager has no ObjC name (Tweak.x hooks whatever class the factory
-# returns), so its selectors are checked on the holder itself.
-DEPS = {
-    # Settings row
-    '_TtC6Twitch25AccountMenuViewController': ['-numberOfSectionsInTableView:', '-tableView:numberOfRowsInSection:',
-        '-tableView:cellForRowAtIndexPath:', '-tableView:willDisplayCell:forRowAtIndexPath:', '-tableView:didSelectRowAtIndexPath:'],
+# Members Freemote reads or calls that aren't hooked methods, so the source parse can't find them: '-sel', '+sel',
+# '.ivar'. Keep in sync with src/.
+MEMBERS = {
     '_TtC6Twitch34ConfigurableAccessoryTableViewCell': ['-initWithStyle:reuseIdentifier:', '-configureWithTitle:',
         '.useDefaultBackgroundColor', '.customImageView'],
-    # Emote card, GQL responses
-    '_TtC6Twitch18EmoteCardTitleView': ['-layoutSubviews', '.$__lazy_storage_$_titleTextView',
-        '.$__lazy_storage_$_subtitleLabel', '.$__lazy_storage_$_labelsStackView'],
-    '_TtC6Apollo16URLSessionClient': ['-URLSession:dataTask:didReceiveData:', '-URLSession:task:didCompleteWithError:'],
-    '_TtC9TwitchKit18TKURLSessionClient': ['-URLSession:dataTask:didReceiveData:'],
-    # React Native
-    'RCTTextLayoutManager': ['-_textStorageAndLayoutManagerWithAttributesString:paragraphAttributes:size:'],
-    'RCTParagraphComponentView': ['-didMoveToWindow', '-layoutSubviews', '-attributedText'],
-    'RCTHTTPRequestHandler': ['-sendRequest:withDelegate:', '-URLSession:dataTask:didReceiveData:',
-        '-URLSession:task:didCompleteWithError:'],
-    'RCTWebSocketModule': ['-webSocket:didReceiveMessage:'],
+    '_TtC6Twitch18EmoteCardTitleView': ['.$__lazy_storage_$_titleTextView', '.$__lazy_storage_$_subtitleLabel',
+        '.$__lazy_storage_$_labelsStackView'],
+    'RCTParagraphComponentView': ['-attributedText'],
     'SRWebSocket': ['-url'],
-    'RCTInstance': ['-_loadScriptFromSource:', '-registerSegmentWithId:path:', '-callFunctionOnJSModule:method:args:'],
     'TwitchRNIntegrity': ['-init', '-getIntegrityToken:rejecter:', '-refreshIntegrityToken:rejecter:'],
-    # Native chat (KMP)
-    'KMPMCBase': ['+initialize'],
-    'KMPMCChatConnectionManagerFactory': ['-iosCreateSocketFactory:logger:userEmoteSetsRepository:bitsConfigRepository:'
-        'chatModeratorActionsRepository:messageBatchingConfig:channelSettingsRepository:eventLogger:experimentHelper:'
-        'sendChatMessageApi:pageLoadTimeProvider:'],
-    'KMPMCKotlinSelectorsHolder': ['-joinChannelName:channelId:', '-sendMessageChannelName:message:reply:clientNonce:'],
-    'KMPMCChatEvent': ['-event', '-channelName'],
-    'KMPMCChatMessageInfo': ['-tokens', '-id', '-messageTags', '-messageType', '-sourceInfo'],
+    'KMPMCChatEvent': ['-channelName'],
+    'KMPMCChatMessageInfo': ['-id', '-messageTags', '-messageType', '-sourceInfo'],
     'KMPMCChatLiveMessage': ['-messageInfo'],
     'KMPMCMessageTokenTextToken': ['-initWithText:flags:', '-text', '-flags'],
     'KMPMCMessageTokenEmoteToken': ['-initWithText:id:'],
@@ -60,24 +47,27 @@ DEPS = {
     'KMPMCChannelEventChatChannelMessageDeleted': ['-messageId', '-senderLoginName', '-deletedMessageContent',
         '-initWithMessageId:senderLoginName:deletedMessageContent:'],
     'KMPMCChannelEventChatChannelUserMessagesCleared': ['-clearUserId', '-initWithClearUserId:'],
-    'KMPMCChannelEventChatChannelMessagesCleared': [],
-    '_TtCC6Twitch17TwitchChatManager25ChannelSettingsRepository': ['-observeChannelSettingsChannelId:'],
-    '_TtCC6Twitch17TwitchChatManager20BitsConfigRepository': ['-observeBitsConfigForChannelChannelId:'],
-    # Native emote sizes and deleted message dimming (see also the vtable and Swift field checks below)
+    'RCTInstance': ['-registerSegmentWithId:path:', '-callFunctionOnJSModule:method:args:'],
+    '_TtC6Twitch25AccountMenuViewController': ['-numberOfSectionsInTableView:'],
     '_TtC6Twitch13MessageString': ['-fontAtCharacterIndex:', '.emoteLocationsMap'],
     '_TtC6Twitch17ChatMessageString': ['.chatMessage'],
     '_TtC6Twitch26MessageStringLayoutManager': ['.messageString'],
-    '_TtC6Twitch17MessageStringView': ['-layoutSubviews'],
     '_TtC6Twitch18MessageStringLayer': ['.messageString'],
     '_TtC9TwitchKit13TWChatMessage': ['.messageID', '.senderIdentity', '.date', '.badges', '.color'],
     '_TtC9TwitchKit19TWMessageEmoteToken': ['-emoteId'],
 }
-LEGACY = {  # 31.x: 32.0 dropped these ObjC methods, Tweak.x reads the ivars and the vtable instead
+# %hook names whose class src/ only knows at runtime. The KMP chat connection manager has no ObjC name (Tweak.x hooks
+# whatever class the factory returns), so its selectors are checked on the K/N holder, which lists every exported one.
+RUNTIME_CLASSES = {'ChatConnectionManager': HOLDER}
+# 31.x ObjC methods that 32.0 dropped (Tweak.x reads the ivars and the vtable instead): missing from 32.0 on, so a
+# MISS doesn't fail. Members listed here are checked even though src/ only names them in respondsToSelector-style
+# lookups.
+LEGACY = {
     '_TtC6Twitch13MessageString': ['-sizeOfImageAttachmentAtCharacterIndex:', '-emoteLocationsMap'],
     '_TtC6Twitch17ChatMessageString': ['-sizeOfImageAttachmentAtCharacterIndex:', '-chatMessage'],
     '_TtC9TwitchKit13TWChatMessage': ['-messageID', '-senderId', '-date'],
 }
-# Swift stored properties Tweak.x reads by layout: (class, field, expected mangled type). Looked up on the class and its
+# Swift stored properties Tweak.x reads by layout: (class, field, expected mangled type), looked up on the class and its
 # superclasses. Optional class references (Sg) are read with object_getIvar; the rest are read as raw memory.
 FIELDS = [
     ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'useDefaultBackgroundColor', 'Sb'),
@@ -92,61 +82,70 @@ FIELDS = [
     ('_TtC9TwitchKit13TWChatMessage', 'date', '<10Foundation4DateV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'messageID', '<MessageID>Sg'),
 ]
-# Field order Tweak.x's hasKnownChatMessageLayout relies on (consecutive), and value types it decodes by hand
+# Field order hasKnownChatMessageLayout relies on (consecutive), and value types decoded by hand
 ORDER = ('_TtC9TwitchKit13TWChatMessage', ['senderIdentity', 'badges', 'date', 'messageID', 'color'])
 LAYOUTS = [  # (image, type name, the fields it must start with, as 'name : type')
     ('TwitchKit', '<MessageID>', ['live : SS', 'whisper : SS']),
     ('TwitchCore', '<Identity>', ['id : <s6UInt32V>', 'name : SS']),
 ]
-
-failed = False
-def report(ok, text):
-    global failed
-    failed |= not ok
-    print('%-4s %s' % ('OK' if ok else 'BAD', text))
-
-
-def superclass(name):
-    s = classes[name].get('super') or ''
-    if s.startswith('_$s') and s.endswith('CN'): s = '_TtC' + s[3:-2]  # Swift class in another image
-    return s.replace('_OBJC_CLASS_$_', '')
-
-
-def chain(cls):
-    while cls in classes:
-        yield cls
-        cls = superclass(cls)
+STRINGS = {
+    'Twitch': [b'Twitch Global Emote'],
+    'TwitchGraphQLAPI': [b'recentChatMessages'],  # + the persisted query hashes from src/Chat/FMChannelPoints.m
+    # The JS patch's hooks (FMReactNativePatch.m) and what Tweak.x matches in React Native traffic
+    'main.jsbundle': [b'Twitch Global Emote', b'EmotePart', b'makeEmoteURL', b'ChatMessageRow', b'toHistoryLines',
+        b'useChatHistoryLines', b'LibraryTmiClient', b'onModeration', b'prependHistory', b'historyLoaded',
+        b'historyMessageCount', b'pausedWindow', b'createStore', b'cloneElement', b'nativeLoggingHook',
+        b'RN$registerCallableModule', b'irc-ws.chat.twitch.tv'],
+}
+# GQL documents Freemote rewrites, answers or sends, with the fragments they spread (added automatically)
+QUERIES = {
+    'TwitchGraphQLAPI': ['query ChatHistory', 'query EmoteCard', 'query VideoCommentsByContentOffset',
+        'query VideoCommentsByCursor', 'query ChannelPoints', 'mutation ClaimChannelPoints'],
+    'main.jsbundle': ['query ChatHistory', 'query EmoteCard', 'query ChatEmoteSets'],
+}
+SYSTEM = re.compile(r'(__)?(NS|UI|CA)[A-Z]')
 
 
-def lookup(cls, member):
-    key = {'-': 'methods', '+': 'classMethods', '.': 'ivars'}[member[0]]
-    last = cls
-    for c in chain(cls):
-        if member[1:] in classes[c][key]: return 'OK' if c == cls else 'OK (on %s)' % c
-        last = superclass(c)
-    holder = 'KMPMCKotlinSelectorsHolder'
-    if cls.startswith('KMPMC') and key == 'methods' and member[1:] in classes.get(holder, {}).get('methods', []):
-        return 'OK (on %s)' % holder
-    # The chain left the checked images (UIKit etc.), so it may be inherited from there
-    return 'OUT (not found up to %s)' % last if last and last not in ('NSObject', '_TtCs12_SwiftObject') else 'MISS'
-
-
-def check_members(deps, legacy):
-    global failed
-    for cls, members in deps.items():
-        tag = '  (legacy)' if legacy else ''
-        if cls not in classes:
-            failed |= not legacy
-            print('MISS %s%s' % (cls, tag)); continue
-        print('OK   %s%s' % (cls, tag))
-        for m in members:
-            s = lookup(cls, m)
-            failed |= not s.startswith(('OK', 'OUT')) and not legacy
-            print('  %s %s%s' % (s, m, tag))
+def parse_source():
+    """(hooked {class: [selectors]}, looked-up classes, ivar names, unresolved %hook names) from src/. A %hook name is
+    the class unless %init maps it (Name = objc_getClass("...") or a variable set from one)."""
+    hooks, lookups, ivars, aliases, variables = {}, set(), set(), {}, {}
+    texts = []
+    for path in glob.glob(os.path.join(REPO, 'src', '**', '*.*'), recursive=True):
+        if not path.endswith(('.x', '.xm', '.m', '.mm')): continue
+        with io.open(path, encoding='utf-8', errors='replace') as f: texts.append(re.sub(r'//[^\n]*', '', f.read()))
+    for text in texts:
+        variables.update(re.findall(r'(\w+)\s*=\s*objc_getClass\("(\w+)"\)', text))
+        for args in re.findall(r'%init\(([^;]*)\);', text):
+            for name, value in re.findall(r'(\w+)\s*=\s*([^,]+?)\s*(?:,|\)$|$)', args):
+                m = re.match(r'objc_getClass\("(\w+)"\)', value)
+                aliases[name] = m.group(1) if m else value.split()[0]
+        lookups |= set(re.findall(r'(?:objc_getClass|NSClassFromString)\(@?"(\w+)"\)', text))
+        lookups |= set(re.findall(r'%c\((\w+)\)', text))
+        ivars |= set(re.findall(r'(?:class_getInstanceVariable|swiftIvar|ivarAddress|MSHookIvar<[^>]*>)\([^,]+,\s*"([^"]+)"\)', text))
+        for cls, body in re.findall(r'%hook\s+(\w+)(.*?)%end', text, re.S):
+            sels = hooks.setdefault(cls, [])
+            for new, kind, sig in re.findall(r'(%new[^\n]*\s*)?^\s*([-+])\s*\([^)]*\)\s*([^{;]*)\{', body, re.M):
+                if new: continue
+                while True:  # drop argument types, which can nest: (void (^)(void))
+                    stripped = re.sub(r'\([^()]*\)', ' ', sig)
+                    if stripped == sig: break
+                    sig = stripped
+                labels = re.findall(r'(\w+)\s*:', sig)
+                sels.append(kind + (''.join(l + ':' for l in labels) if labels else sig.split()[0]))
+    resolved, unresolved = {}, []
+    for name, sels in hooks.items():
+        cls = aliases.get(name, name)
+        cls = variables.get(cls, cls)
+        if name in RUNTIME_CLASSES: cls = RUNTIME_CLASSES[name]
+        elif cls != name and cls not in lookups:  # mapped to something other than an objc_getClass("...") literal
+            unresolved.append('%s (%%init gives %s)' % (name, cls)); continue
+        resolved.setdefault(cls, []).extend(sels)
+    return resolved, lookups, ivars, unresolved
 
 
 def short_name(objc_name):
-    """_TtC6Twitch13MessageString -> MessageString (the name fieldmd uses), by the last length-prefixed component."""
+    """_TtC6Twitch13MessageString -> MessageString (the name fieldmd uses): the last length-prefixed component."""
     m = re.match(r'_TtC+', objc_name)
     if not m: return objc_name
     rest, out = objc_name[m.end():], []
@@ -156,54 +155,203 @@ def short_name(objc_name):
     return out[-1] if out else objc_name
 
 
-print('== Classes, -methods, +class methods, .ivars')
-check_members(DEPS, False)
-check_members(LEGACY, True)
+def main():
+    ap = argparse.ArgumentParser(description='Check a Twitch build against Freemote')
+    ap.add_argument('app', help='decrypted Twitch .ipa (patched or not), Payload/Twitch.app, or a folder with Payload/')
+    ap.add_argument('--dylib', help='a built Freemote.dylib or .deb to check against the source')
+    ap.add_argument('-v', '--verbose', action='store_true', help='print every check, not only problems')
+    ap.add_argument('--update', action='store_true',
+                    help='store this build\'s text of the tracked queries (after reviewing audit 5)')
+    args = ap.parse_args()
+    t0 = time.monotonic()
+    app = TwitchApp(args.app)
+    failures = {}
+    def fail(audit, msg): failures.setdefault(audit, []).append(msg)
+    def ok(msg):
+        if args.verbose: print('  OK  ', msg)
+    def check(cond, audit, msg):
+        if cond: ok(msg)
+        else: fail(audit, msg)
 
-print('\n== Swift fields')
-types = {}  # '<Name>' -> [fields], from every image (names can repeat across types; all are kept)
-for image in ('Twitch', 'TwitchKit', 'TwitchCore'):
-    if image in machos:
-        for name, fields in records(machos[image]):
+    machos, classes = {}, {}
+    for image in IMAGES:
+        rel = app.binary_path(image)
+        if not app.exists(rel):
+            fail('1. hook targets', 'image %s is missing' % image); continue
+        machos[image] = MachO(app.binary(image))
+        if machos[image].cryptid: sys.exit('ERROR: %s is encrypted (cryptid %d); use a decrypted IPA' % (rel, machos[image].cryptid))
+        for c in machos[image].classes()[0]:
+            if c.get('name'): classes[c['name']] = c
+    if 'Twitch' not in machos: sys.exit('ERROR: no main binary')
+    bundle = app.read('main.jsbundle')
+    print('Twitch %s, minimum iOS %s, Hermes bytecode v%d, %d classes' % (
+        app.version(), app.plist().get('MinimumOSVersion'), struct.unpack_from('<I', bundle, 8)[0], len(classes)))
+
+    # 1. Hook targets
+    hooks, lookups, src_ivars, unresolved = parse_source()
+    for name in unresolved:
+        fail('1. hook targets', '%%hook %s: add its class to RUNTIME_CLASSES in tools/check.py' % name)
+    targets = {}
+    for cls, sels in hooks.items(): targets.setdefault(cls, set()).update(sels)
+    for cls in lookups: targets.setdefault(cls, set())
+    for cls, members in MEMBERS.items(): targets.setdefault(cls, set()).update(members)
+    listed = {m[1:] for ms in MEMBERS.values() for m in ms if m[0] == '.'}
+    for ivar in sorted(src_ivars - listed):
+        fail('1. hook targets', 'src reads ivar %r, which MEMBERS in tools/check.py doesn\'t list (add it with its class)' % ivar)
+
+    def superclass(name):
+        s = classes[name].get('super') or ''
+        if s.startswith('_$s') and s.endswith('CN'): s = '_TtC' + s[3:-2]  # Swift class in another image
+        return s.replace('_OBJC_CLASS_$_', '')
+
+    def chain(cls):
+        while cls in classes:
+            yield cls
+            cls = superclass(cls)
+
+    def lookup(cls, member):
+        key = {'-': 'methods', '+': 'classMethods', '.': 'ivars'}[member[0]]
+        last = cls
+        for c in chain(cls):
+            if member[1:] in classes[c][key]: return None
+            last = superclass(c)
+        if cls.startswith('KMPMC') and key == 'methods' and member[1:] in classes.get(HOLDER, {}).get('methods', []):
+            return None
+        return 'not found (superclass chain ends at %s)' % (last or 'root')
+
+    n_checked = 0
+    for cls in sorted(targets):
+        n_checked += 1
+        if cls not in classes:
+            if SYSTEM.match(cls): ok(cls + ' (system class)')
+            else: fail('1. hook targets', 'class %s is missing' % cls)
+            continue
+        ok(cls)
+        for m in sorted(targets[cls]):
+            n_checked += 1
+            problem = lookup(cls, m)
+            # Inherited from UIKit: the chain leaves the checked images, so it can't be confirmed here
+            if problem and re.search(r'ends at (UI|NS|CA)[A-Z]', problem): ok('%s %s (inherited from %s?)' % (cls, m, problem.split()[-1].rstrip(')')))
+            elif problem: fail('1. hook targets', '%s %s %s' % (cls, m, problem))
+            else: ok('%s %s' % (cls, m))
+    for cls, members in LEGACY.items():
+        for m in members:
+            ok('%s %s (legacy, %s)' % (cls, m, 'present' if cls in classes and not lookup(cls, m) else 'missing as expected'))
+
+    # 2. Swift layouts
+    types = {}  # '<Name>' -> [(image, fields)]; names can repeat across types
+    for image in ('Twitch', 'TwitchKit', 'TwitchCore'):
+        for name, fields in typed_records(machos[image]) if image in machos else ():
             types.setdefault(name, []).append((image, fields))
-for cls, field, want in FIELDS:
-    got = sorted({t for c in chain(cls) for _, fields in types.get('<%s>' % short_name(c), []) for n, t in fields if n == field})
-    report(got == [want], '%s.%s : %s%s' % (short_name(cls), field, want, '' if got == [want] else '  (found %s)' % (got or 'nothing')))
-cls, order = ORDER
-seqs = [[n for n, _ in fields] for _, fields in types.get('<%s>' % short_name(cls), [])]
-ok = any(' '.join(order) in ' '.join(s) for s in seqs)
-report(ok, '%s fields in order: %s%s' % (short_name(cls), ', '.join(order), '' if ok else '  (found %s)' % seqs))
-for image, name, start in LAYOUTS:
-    got = [['%s : %s' % f for f in fields[:len(start)]] for img, fields in types.get(name, []) if img == image]
-    ok = start in got
-    report(ok, '%s %s starts with %s%s' % (image, name, ', '.join(start), '' if ok else '  (found %s)' % got))
+    for cls, field, want in FIELDS:
+        got = sorted({t for c in chain(cls) for _, fields in types.get('<%s>' % short_name(c), []) for n, t in fields if n == field})
+        check(got == [want], '2. swift layouts', '%s.%s : %s%s' % (short_name(cls), field, want, '' if got == [want] else ' (found %s)' % (got or 'nothing')))
+    cls, order = ORDER
+    seqs = [[n for n, _ in fields] for _, fields in types.get('<%s>' % short_name(cls), [])]
+    check(any(' '.join(order) in ' '.join(s) for s in seqs), '2. swift layouts',
+          '%s fields in order %s (found %s)' % (short_name(cls), ', '.join(order), seqs))
+    for image, name, start in LAYOUTS:
+        got = [['%s : %s' % f for f in fields[:len(start)]] for img, fields in types.get(name, []) if img == image]
+        check(start in got, '2. swift layouts', '%s %s starts with %s (found %s)' % (image, name, ', '.join(start), got))
 
-print('\n== MessageString vtable (emote sizes)')
-ok, lines = vtable.check(machos['Twitch'])
-failed |= not ok
-print('\n'.join(l for l in lines if not l.startswith('       ')))
+    # 3. Emote size vtable
+    good, lines = vtable.check(machos['Twitch'])
+    for line in lines:
+        if line.startswith('BAD'): fail('3. emote size vtable', line[5:])
+        elif line.startswith('OK'): ok(line[5:])
+    if not good and not any(l.startswith('BAD') for l in lines): fail('3. emote size vtable', '; '.join(lines))
 
-print('\n== Strings')
-bundle = app.read('main.jsbundle')
-gql = app.binary('TwitchGraphQLAPI')
-hashes = []
-source = os.path.join(HERE, '..', 'src', 'Chat', 'FMChannelPoints.m')
-if os.path.exists(source):
-    hashes = re.findall(rb'Hash = @"([0-9a-f]{64})"', open(source, 'rb').read())
-for where, data, needles in [
-        ('Twitch', machos['Twitch'].d, [b'Twitch Global Emote']),
-        ('TwitchGraphQLAPI', gql, [b'query ChatHistory', b'recentChatMessages', b'query EmoteCard',
-            b'query VideoCommentsByContentOffset', b'query VideoCommentsByCursor', b'mutation ClaimChannelPoints'] + hashes),
-        # The JS patch's hooks (FMReactNativePatch.m) and the queries Freemote rewrites (Tweak.x)
-        ('main.jsbundle', bundle, [b'Twitch Global Emote', b'EmotePart', b'makeEmoteURL', b'ChatMessageRow',
-            b'toHistoryLines', b'useChatHistoryLines', b'LibraryTmiClient', b'onModeration', b'prependHistory',
-            b'historyLoaded', b'historyMessageCount', b'pausedWindow', b'createStore', b'cloneElement',
-            b'nativeLoggingHook', b'RN$registerCallableModule', b'query ChatHistory', b'query EmoteCard',
-            b'query ChatEmoteSets', b'irc-ws.chat.twitch.tv'])]:
-    for n in needles:
-        report(n in data, '%s in %s' % (n.decode(), where))
-if not hashes: print('     (no persisted query hashes: src/Chat/FMChannelPoints.m not found next to tools/)')
+    # 4. Strings
+    data = {'Twitch': machos['Twitch'].d, 'TwitchGraphQLAPI': app.binary('TwitchGraphQLAPI'), 'main.jsbundle': bundle}
+    strings = {k: list(v) for k, v in STRINGS.items()}
+    with io.open(os.path.join(REPO, 'src', 'Chat', 'FMChannelPoints.m'), encoding='utf-8') as f:
+        strings['TwitchGraphQLAPI'] += [h.encode() for h in re.findall(r'Hash = @"([0-9a-f]{64})"', f.read())]
+    for where, needles in strings.items():
+        for s in needles:
+            check(s in data[where], '4. strings', '%s in %s' % (s.decode(), where))
 
-print('\n     Twitch %s, minimum iOS %s, Hermes bytecode v%d' % (app.version(), plistlib.loads(app.read('Info.plist')).get('MinimumOSVersion'),
-      struct.unpack_from('<I', bundle, 8)[0]))
-sys.exit(1 if failed else 0)
+    # 5. Changed queries
+    current = {}
+    for where, wanted in QUERIES.items():
+        found = gql_docs(data[where])
+        todo, seen = list(wanted), set()
+        while todo:
+            key = todo.pop()
+            if key in seen: continue
+            seen.add(key)
+            if key not in found:
+                fail('5. changed queries', '%s is missing from %s' % (key, where)); continue
+            texts = sorted(t.decode('utf-8', 'replace') for t in found[key])
+            current['%s: %s' % (where, key)] = texts
+            for t in texts:
+                todo += ['fragment ' + f for f in re.findall(r'\.\.\.\s*([A-Za-z_]\w*)', t) if f != 'on']
+    prints_path = os.path.join(TOOLS, 'known-queries.json')
+    try:
+        with io.open(prints_path, encoding='utf-8') as f: stored = json.load(f)
+    except FileNotFoundError: stored = {}
+    if args.update:
+        stored = dict(current)
+        with io.open(prints_path, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump(stored, f, indent=1, sort_keys=True, ensure_ascii=False); f.write('\n')
+        print('Wrote %d queries to tools/known-queries.json' % len(stored))
+    for name, now in sorted(current.items()):
+        was = stored.get(name)
+        if was is None:
+            fail('5. changed queries', '%s has no stored text (run with --update)' % name)
+        elif was == now: ok('%s unchanged' % name)
+        else:
+            words = lambda t: ' '.join(t).replace('{', ' { ').replace('}', ' } ').split()
+            old, new, changes = words(was), words(now), []
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+                removed, added = ' '.join(old[i1:i2]), ' '.join(new[j1:j2])
+                if tag == 'delete': changes.append('-' + removed)
+                elif tag == 'insert': changes.append('+' + added)
+                elif tag == 'replace': changes.append('-%s +%s' % (removed, added))
+            fail('5. changed queries', '%s: %s' % (name, '; '.join(changes)[:600]))
+    for name in sorted(set(stored) - set(current)):
+        print('Stored in known-queries.json but no longer tracked or found: ' + name)
+
+    # 6. Built dylib
+    dylib, where = None, None
+    if args.dylib:
+        where = os.path.basename(args.dylib)
+        if args.dylib.endswith('.deb'): dylib = dylib_from_deb(args.dylib)
+        else:
+            with open(args.dylib, 'rb') as f: dylib = f.read()
+    else:
+        inside = [f for f in app.list() if f.endswith('Freemote.dylib')]
+        if inside: where, dylib = inside[0], app.read(inside[0])
+    if dylib is not None:
+        # What the tweak names in its code: hooked selectors, looked-up classes, ivar names. %hook names that %init maps
+        # are only local names; their real classes are in lookups.
+        needed = lookups | src_ivars | {m[1:] for ms in hooks.values() for m in ms}
+        needed |= {c for c in hooks if c in lookups or SYSTEM.match(c)}
+        for s in sorted(needed):
+            check(s.encode() in dylib, '6. built dylib', '%s in %s%s' % (s, where, '' if s.encode() in dylib else ' (in src/ but not the build: stale?)'))
+
+    print('Checked %d hook targets, %d fields, %d strings, %d queries%s in %.1f s' % (
+        n_checked, len(FIELDS) + 1 + len(LAYOUTS), sum(map(len, strings.values())), len(current),
+        ', and %s' % where if dylib is not None else '', time.monotonic() - t0))
+    for audit in sorted(failures):
+        print('\nFAIL %s' % audit)
+        for msg in failures[audit]: print('  - ' + msg)
+    if failures: sys.exit(1)
+    print('PASS')
+
+
+def dylib_from_deb(path):
+    """The Freemote.dylib inside a .deb (an ar archive with data.tar.*)."""
+    with open(path, 'rb') as f: d = f.read()
+    o = 8
+    while o < len(d):
+        name, size = d[o:o + 16].decode().strip(), int(d[o + 48:o + 58])
+        if name.startswith('data.tar'):
+            with tarfile.open(fileobj=io.BytesIO(d[o + 60:o + 60 + size])) as t:
+                for m in t.getmembers():
+                    if m.name.endswith('Freemote.dylib'): return t.extractfile(m).read()
+        o += 60 + size + (size & 1)
+    sys.exit('ERROR: no Freemote.dylib in ' + path)
+
+
+if __name__ == '__main__':
+    main()

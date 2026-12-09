@@ -35,7 +35,7 @@ def mangled(m, addr):
     return out
 
 
-def records(m):
+def typed_records(m):
     """Yields (type name, [(field name, mangled type)]) for every type with field metadata."""
     d = m.d
     a, s = m.sects[('__TEXT', '__swift5_fieldmd')]
@@ -53,12 +53,17 @@ def records(m):
         p += 16 + nf * rsz
 
 
+def records(m):
+    """Yields each type's [(field name, mangled type)] (as TwitchAdBlock's fields.py does)."""
+    for _, fields in typed_records(m): yield fields
+
+
 if __name__ == '__main__':
     from twitchapp import TwitchApp
     m = MachO(TwitchApp(sys.argv[1]).binary(sys.argv[2]))
     query, least = sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 1
     want = set(query.split(',')) - {''} if ',' in query else None
-    for name, fields in records(m):
+    for name, fields in typed_records(m):
         if want is not None and len(want & {n for n, _ in fields}) < least: continue
         if want is None and query not in name: continue
         print('---', name)

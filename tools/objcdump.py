@@ -12,7 +12,9 @@ def u64(b, o): return struct.unpack_from('<Q', b, o)[0]
 class MachO:
     def __init__(self, path):
         """path: a file path, or the binary's bytes."""
-        d = path if isinstance(path, (bytes, bytearray)) else open(path, 'rb').read()
+        if isinstance(path, (bytes, bytearray)): d = path
+        else:
+            with open(path, 'rb') as f: d = f.read()
         magic = struct.unpack_from('>I', d, 0)[0]
         if magic == 0xCAFEBABE:
             n = struct.unpack_from('>I', d, 4)[0]
@@ -160,5 +162,6 @@ if __name__ == '__main__':
     src = sys.argv[1]
     m = MachO(TwitchApp(src).binary(sys.argv[3] if len(sys.argv) > 3 else 'Twitch') if is_app(src) else src)
     cl, cats = m.classes()
-    json.dump({'cryptid': m.cryptid, 'classes': cl, 'categories': cats}, open(sys.argv[2], 'w'), indent=0)
+    with open(sys.argv[2], 'w') as f:
+        json.dump({'cryptid': m.cryptid, 'classes': cl, 'categories': cats}, f, indent=0)
     print(sys.argv[1], 'cryptid', m.cryptid, 'classes', len(cl), 'cats', len(cats))
