@@ -1,8 +1,8 @@
 # Version check tools
 
 Scripts for checking a new Twitch release against what Freemote depends on. Python 3.9+, standard library only, no
-class-dump or unzip needed. Each takes a decrypted `.ipa`, an unzipped `Payload/Twitch.app`, or the folder holding
-`Payload/`, and runs from any directory:
+class-dump or unzip needed. Each takes a decrypted `.ipa`, an unzipped `Payload/Twitch.app`, `Payload/`, or the folder
+holding it, and runs from any directory:
 
 ```sh
 python -I tools/check.py tv.twitch-32.4.ipa                                        # a decrypted IPA
@@ -14,7 +14,7 @@ python -I tools/check.py tv.twitch-32.4.ipa --dylib com.gilesgc.freemote_1.0.0_i
 
 1. **Hook targets.** Every `%hook` class (resolved through `%init(Name = objc_getClass("…"))`) and its hooked methods,
    and every `objc_getClass` / `NSClassFromString` class, read from `src/`, plus the methods and ivars in `MEMBERS`,
-   exist in the app. Superclasses are followed. Kotlin/Native `KMPMC*` methods are looked up in
+   exist in the app. Superclasses and categories (Swift `@objc` extensions) are followed. Kotlin/Native `KMPMC*` methods are looked up in
    `KMPMCKotlinSelectorsHolder`, since K/N adds them in `+initialize`. Hooks on classes only known at runtime (the KMP
    chat connection manager) are mapped in `RUNTIME_CLASSES`. A method inherited from UIKit can't be confirmed (the
    chain leaves the app) and passes with a note. `LEGACY` lists 31.x ObjC methods that 32.0 dropped. If `src/` reads a
@@ -28,8 +28,10 @@ python -I tools/check.py tv.twitch-32.4.ipa --dylib com.gilesgc.freemote_1.0.0_i
 5. **Changed queries.** The text of each GQL document Freemote rewrites, answers or sends (`QUERIES`, plus every fragment
    they spread) matches `known-queries.json`. Changes are listed as `-old +new` words. After reviewing them, accept
    with `--update`, which stores the text from the build given, and commit the JSON with the version bump.
-6. **Built dylib.** In a patched IPA (`Freemote.dylib`) or with `--dylib` (a `.dylib` or `.deb`): every hooked
-   selector, looked-up class and ivar name in `src/` appears in the binary, so a stale build is caught.
+6. **Built dylib.** In a patched IPA (`Freemote.dylib`) or with `--dylib` (a `.dylib` or `.deb`): the dylib's build
+   commit (the `+<hash>` in `FREEMOTE_VERSION`, shown in Settings) has the same `src/` and `Makefile` as this checkout,
+   uncommitted changes and new files included. A build from a commit this clone doesn't have fails (fetch first).
+   Without a dylib the summary says so.
 
 When hooks change, update `MEMBERS`, `FIELDS` or `STRINGS` for anything the source parse can't see.
 

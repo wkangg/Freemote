@@ -58,8 +58,8 @@ class MachO:
         for i in range(count):
             if fmt == 1:
                 v = u32(d, off + imports_off + i * 4); name_off = v >> 9
-            elif fmt == 2:
-                v = u64(d, off + imports_off + i * 8); name_off = v >> 32
+            elif fmt == 2:  # DYLD_CHAINED_IMPORT_ADDEND: name offset in the first word, then a 32-bit addend
+                v = u32(d, off + imports_off + i * 8); name_off = v >> 9
             else:
                 v = u64(d, off + imports_off + i * 16); name_off = u32(d, off + imports_off + i * 16 + 4)
             s = off + symbols_off + name_off
@@ -128,7 +128,6 @@ class MachO:
         data &= ~7
         o = self.off(data)
         if o is None: return None
-        if u32(self.d, o) & (1 << 31) == 0 and False: pass
         return {'name': self.cstr(self.ptr(data + 24)), 'methods': self.methods(self.ptr(data + 32)),
                 'ivars': self.ivars(self.ptr(data + 48))}
 

@@ -12,10 +12,11 @@ Audits (exit 1 if any fails):
   4. Strings: the GQL operations, persisted query hashes and React Native names Freemote matches.
   5. Changed queries: the text of the GQL documents Freemote rewrites or answers matches tools/known-queries.json.
      After reviewing a change, accept it with --update.
-  6. Built dylib: when the input is a patched IPA with Freemote.dylib (or --dylib is given, a .dylib or .deb), it
-     contains every hook target, looked-up class and ivar name in the current source, so it isn't a stale build.
+  6. Built dylib: when the input is a patched IPA with Freemote.dylib (or --dylib is given, a .dylib or .deb), the
+     commit it was built from (FREEMOTE_VERSION's +<hash>) has the same src/ and Makefile as this checkout, uncommitted
+     and new files included, so it isn't a stale build.
 """
-import argparse, difflib, glob, io, json, os, re, struct, sys, tarfile, time
+import argparse, difflib, glob, io, json, os, re, struct, subprocess, sys, tarfile, time
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 from objcdump import MachO
@@ -106,6 +107,12 @@ QUERIES = {
 SYSTEM = re.compile(r'(__)?(NS|UI|CA)[A-Z]')
 
 
+def swift_class_name(name):
+    """Twitch.Foo (NSClassFromString's form) -> _TtC6Twitch3Foo; other names unchanged."""
+    parts = name.split('.')
+    return '_TtC' + ''.join('%d%s' % (len(p), p) for p in parts) if len(parts) == 2 else name
+
+
 def parse_source():
     """(hooked {class: [selectors]}, looked-up classes, ivar names, unresolved %hook names) from src/. A %hook name is
     the class unless %init maps it (Name = objc_getClass("...") or a variable set from one)."""
@@ -113,16 +120,20 @@ def parse_source():
     texts = []
     for path in glob.glob(os.path.join(REPO, 'src', '**', '*.*'), recursive=True):
         if not path.endswith(('.x', '.xm', '.m', '.mm')): continue
-        with io.open(path, encoding='utf-8', errors='replace') as f: texts.append(re.sub(r'//[^\n]*', '', f.read()))
+        with io.open(path, encoding='utf-8', errors='replace') as f: text = f.read()
+        # Drop comments but keep string literals (which can contain // in URLs)
+        texts.append(re.sub(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*',
+                            lambda m: m.group(0) if m.group(0).startswith('"') else ' ', text, flags=re.S))
     for text in texts:
-        variables.update(re.findall(r'(\w+)\s*=\s*objc_getClass\("(\w+)"\)', text))
+        variables.update(re.findall(r'(\w+)\s*=\s*objc_getClass\(\s*"(\w+)"\s*\)', text))
         for args in re.findall(r'%init\(([^;]*)\);', text):
             for name, value in re.findall(r'(\w+)\s*=\s*([^,]+?)\s*(?:,|\)$|$)', args):
-                m = re.match(r'objc_getClass\("(\w+)"\)', value)
+                m = re.match(r'objc_getClass\(\s*"(\w+)"\s*\)', value)
                 aliases[name] = m.group(1) if m else value.split()[0]
-        lookups |= set(re.findall(r'(?:objc_getClass|NSClassFromString)\(@?"(\w+)"\)', text))
-        lookups |= set(re.findall(r'%c\((\w+)\)', text))
-        ivars |= set(re.findall(r'(?:class_getInstanceVariable|swiftIvar|ivarAddress|MSHookIvar<[^>]*>)\([^,]+,\s*"([^"]+)"\)', text))
+        lookups |= {swift_class_name(n) for n in
+                    re.findall(r'(?:objc_getClass|NSClassFromString)\(\s*@?"([\w.]+)"\s*\)', text)}
+        lookups |= set(re.findall(r'%c\(\s*(\w+)\s*\)', text))
+        ivars |= set(re.findall(r'(?:class_getInstanceVariable|swiftIvar|ivarAddress|MSHookIvar<[^>]*>)\([^,]+,\s*"([^"]+)"\s*\)', text))
         for cls, body in re.findall(r'%hook\s+(\w+)(.*?)%end', text, re.S):
             sels = hooks.setdefault(cls, [])
             for new, kind, sig in re.findall(r'(%new[^\n]*\s*)?^\s*([-+])\s*\([^)]*\)\s*([^{;]*)\{', body, re.M):
@@ -173,15 +184,24 @@ def main():
         if cond: ok(msg)
         else: fail(audit, msg)
 
-    machos, classes = {}, {}
+    machos, classes, categories = {}, {}, []
     for image in IMAGES:
         rel = app.binary_path(image)
         if not app.exists(rel):
             fail('1. hook targets', 'image %s is missing' % image); continue
         machos[image] = MachO(app.binary(image))
         if machos[image].cryptid: sys.exit('ERROR: %s is encrypted (cryptid %d); use a decrypted IPA' % (rel, machos[image].cryptid))
-        for c in machos[image].classes()[0]:
+        cls, cats = machos[image].classes()
+        for c in cls:
             if c.get('name'): classes[c['name']] = c
+        categories += cats
+    # Methods from categories (Swift @objc extensions compile to these) count as the class's own
+    for cat in categories:
+        name = (cat.get('class') or '').replace('_OBJC_CLASS_$_', '')
+        if name.startswith('_$s') and name.endswith('CN'): name = '_TtC' + name[3:-2]
+        if name in classes:
+            classes[name]['methods'] = classes[name]['methods'] + cat['methods']
+            classes[name]['classMethods'] = classes[name]['classMethods'] + cat['classMethods']
     if 'Twitch' not in machos: sys.exit('ERROR: no main binary')
     bundle = app.read('main.jsbundle')
     print('Twitch %s, minimum iOS %s, Hermes bytecode v%d, %d classes' % (
@@ -315,28 +335,45 @@ def main():
     dylib, where = None, None
     if args.dylib:
         where = os.path.basename(args.dylib)
-        if args.dylib.endswith('.deb'): dylib = dylib_from_deb(args.dylib)
-        else:
-            with open(args.dylib, 'rb') as f: dylib = f.read()
+        try:
+            if args.dylib.endswith('.deb'): dylib = dylib_from_deb(args.dylib)
+            else:
+                with open(args.dylib, 'rb') as f: dylib = f.read()
+        except OSError as e: sys.exit('ERROR: can\'t read %s: %s' % (args.dylib, e))
     else:
-        inside = [f for f in app.list() if f.endswith('Freemote.dylib')]
+        inside = [f for f in app.list() if os.path.basename(f) == 'Freemote.dylib']
         if inside: where, dylib = inside[0], app.read(inside[0])
     if dylib is not None:
-        # What the tweak names in its code: hooked selectors, looked-up classes, ivar names. %hook names that %init maps
-        # are only local names; their real classes are in lookups.
-        needed = lookups | src_ivars | {m[1:] for ms in hooks.values() for m in ms}
-        needed |= {c for c in hooks if c in lookups or SYSTEM.match(c)}
-        for s in sorted(needed):
-            check(s.encode() in dylib, '6. built dylib', '%s in %s%s' % (s, where, '' if s.encode() in dylib else ' (in src/ but not the build: stale?)'))
+        built = stale_check(dylib)
+        if built.startswith('ERROR'): fail('6. built dylib', '%s: %s' % (where, built[6:]))
+        else: ok('%s built from %s' % (where, built))
 
-    print('Checked %d hook targets, %d fields, %d strings, %d queries%s in %.1f s' % (
+    print('Checked %d hook targets, %d fields, %d strings, %d queries, %s in %.1f s' % (
         n_checked, len(FIELDS) + 1 + len(LAYOUTS), sum(map(len, strings.values())), len(current),
-        ', and %s' % where if dylib is not None else '', time.monotonic() - t0))
+        where if dylib is not None else 'no dylib (patched IPA or --dylib)', time.monotonic() - t0))
     for audit in sorted(failures):
         print('\nFAIL %s' % audit)
         for msg in failures[audit]: print('  - ' + msg)
     if failures: sys.exit(1)
     print('PASS')
+
+
+def stale_check(dylib):
+    """The commit the dylib was built from (FREEMOTE_VERSION is "<version>+<hash>", shown in Settings), or
+    'ERROR <why>' when it's unknown or the tweak's sources changed since."""
+    def git(*args):
+        return subprocess.run(['git', '-C', REPO] + list(args), capture_output=True, text=True)
+    paths = ['src', 'Makefile']
+    try: git('--version')
+    except OSError: return 'ERROR git isn\'t installed, so the build commit can\'t be compared'
+    for h in dict.fromkeys(m.decode() for m in re.findall(rb'Freemote[ /][0-9][\w.~-]*\+([0-9a-f]{7,40})\b', dylib)):
+        if git('rev-parse', '--verify', '--quiet', h + '^{commit}').returncode: continue
+        # New files the Makefile's wildcards would build aren't in git diff until they're added
+        changed = git('diff', '--name-only', h, '--', *paths).stdout.split() + \
+            git('ls-files', '--others', '--exclude-standard', '--', *paths).stdout.split()
+        if changed: return 'ERROR built from %s, but these changed since: %s' % (h, ', '.join(changed))
+        return h
+    return 'ERROR no build commit of this repo found in it (built elsewhere, or git fetch needed)'
 
 
 def dylib_from_deb(path):
@@ -348,7 +385,8 @@ def dylib_from_deb(path):
         if name.startswith('data.tar'):
             with tarfile.open(fileobj=io.BytesIO(d[o + 60:o + 60 + size])) as t:
                 for m in t.getmembers():
-                    if m.name.endswith('Freemote.dylib'): return t.extractfile(m).read()
+                    if m.isfile() and os.path.basename(m.name) == 'Freemote.dylib':
+                        return t.extractfile(m).read()
         o += 60 + size + (size & 1)
     sys.exit('ERROR: no Freemote.dylib in ' + path)
 

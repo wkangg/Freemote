@@ -4,6 +4,7 @@ import glob, os, plistlib, zipfile
 
 class TwitchApp:
     def __init__(self, path):
+        path = path.rstrip('/\\') or path
         self.path = path
         self.zip = None
         if os.path.isfile(path) and zipfile.is_zipfile(path):
@@ -15,8 +16,8 @@ class TwitchApp:
             self.names = {n[len(self.root):] for n in self.zip.namelist() if n.startswith(self.root)}
         else:
             if not path.endswith('.app'):
-                found = glob.glob(os.path.join(path, 'Payload', '*.app'))
-                if len(found) != 1: raise SystemExit('%s: not an .ipa, a .app folder or a folder with Payload/*.app' % path)
+                found = glob.glob(os.path.join(path, 'Payload', '*.app')) or glob.glob(os.path.join(path, '*.app'))
+                if len(found) != 1: raise SystemExit('%s: not an .ipa, a .app folder, Payload/ or a folder holding it' % path)
                 path = found[0]
             if not os.path.isdir(path): raise SystemExit('%s: not found' % path)
             self.root = path
@@ -25,8 +26,11 @@ class TwitchApp:
         return rel in self.names if self.zip else os.path.exists(os.path.join(self.root, rel))
 
     def read(self, rel):
-        if self.zip: return self.zip.read(self.root + rel)
-        with open(os.path.join(self.root, rel), 'rb') as f: return f.read()
+        try:
+            if self.zip: return self.zip.read(self.root + rel)
+            with open(os.path.join(self.root, rel), 'rb') as f: return f.read()
+        except (KeyError, OSError):
+            raise SystemExit('%s: %s not found in the app (did Twitch move it?)' % (self.path, rel))
 
     def list(self):
         """Every file's path relative to the .app, with / separators."""
@@ -59,4 +63,6 @@ class TwitchApp:
 
 
 def is_app(path):
-    return path.endswith(('.app', '.ipa')) or (os.path.isdir(path) and bool(glob.glob(os.path.join(path, 'Payload', '*.app'))))
+    path = path.rstrip('/\\') or path
+    return path.endswith(('.app', '.ipa')) or (os.path.isdir(path) and bool(
+        glob.glob(os.path.join(path, 'Payload', '*.app')) or glob.glob(os.path.join(path, '*.app'))))

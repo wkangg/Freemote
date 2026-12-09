@@ -6,7 +6,8 @@
 import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-OPERATION = re.compile(rb'(query|mutation|subscription|fragment) ([A-Za-z0-9_]+)[ ({]')
+# Any whitespace between the keyword and the name; the name is followed by ( or { (operations) or "on" (fragments)
+OPERATION = re.compile(rb'(query|mutation|subscription|fragment)\s+([A-Za-z_][A-Za-z0-9_]*)(?=\s*[({]|\s+on\s)')
 
 
 def names(data):
