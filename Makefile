@@ -16,6 +16,9 @@ TWEAK_NAME = Freemote
 # -dirty when the tweak's sources have uncommitted changes, so tools/check.py doesn't take the build for HEAD
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)$(shell git rev-parse --git-dir >/dev/null 2>&1 && { s=$$(git status --porcelain -uall -- src Makefile 2>/dev/null) && test -z "$$s" || echo -dirty; })
 PACKAGE_VERSION := $(shell grep -i '^Version:' control | cut -d' ' -f2)$(if $(GIT_COMMIT),+$(GIT_COMMIT))
+# Theos doesn't rebuild objects when only CFLAGS change, so FREEMOTE_VERSION (the commit tools/check.py reads) would stay
+# whatever the files that hold it were last built with. Rebuild everything when it changes.
+$(shell mkdir -p .theos && if [ "$$(cat .theos/freemote-version 2>/dev/null)" != '$(PACKAGE_VERSION)' ]; then rm -rf .theos/obj; printf '%s' '$(PACKAGE_VERSION)' > .theos/freemote-version; fi)
 
 Freemote_FILES = $(wildcard src/*.x src/*/*.x src/*.m src/*/*.m)
 Freemote_CFLAGS = -fobjc-arc -Isrc -DFREEMOTE_VERSION='"$(PACKAGE_VERSION)"'
