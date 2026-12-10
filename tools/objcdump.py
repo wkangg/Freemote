@@ -50,6 +50,9 @@ class MachO:
             if cmd == 0x19:
                 name = d[o + 8:o + 24].rstrip(b'\0').decode()
                 vmaddr, vmsize, fileoff, filesize = struct.unpack_from('<QQQQ', d, o + 24)
+                # off() maps addresses through these, so a segment past the end of the file would let every reader
+                # walk off it (and a section past its segment's file data, likewise)
+                if fileoff + filesize > len(d): raise ValueError('segment %s runs past the end of the file' % name)
                 self.segs.append((vmaddr, vmsize, fileoff, filesize))
                 if name == '__TEXT': self.base = vmaddr
                 nsects = u32(d, o + 64)
@@ -58,6 +61,9 @@ class MachO:
                     sn = d[so:so + 16].rstrip(b'\0').decode()
                     sg = d[so + 16:so + 32].rstrip(b'\0').decode()
                     addr, ssize = struct.unpack_from('<QQ', d, so + 32)
+                    zerofill = u32(d, so + 64) & 0xFF in (0x1, 0xC, 0x12)  # S_ZEROFILL, S_GB_ZEROFILL, S_THREAD_LOCAL_ZEROFILL
+                    if ssize and not zerofill and not vmaddr <= addr <= addr + ssize <= vmaddr + filesize:
+                        raise ValueError('section %s,%s runs past its segment\'s data in the file' % (sg, sn))
                     self.sects[(sg, sn)] = (addr, ssize)
             elif cmd == 0x80000034:
                 self.parse_fixups(u32(d, o + 8))
@@ -139,8 +145,9 @@ class MachO:
         if o is None: raise ValueError('list at %#x isn\'t in the file' % addr)
         ef, n = u32(self.d, o), u32(self.d, o + 4)
         relative = es_min == 24 and ef & 0x80000000  # a relative method list: 12-byte entries of offsets
-        es = 12 if relative else ef & es_mask
-        if (not relative and es < es_min) or n > 0x10000 or n and self.off(addr + 8 + n * es - 1) is None:
+        es = ef & es_mask
+        last = self.off(addr + 8 + n * es - 1) if n else 0
+        if es < (12 if relative else es_min) or relative and es != 12 or n > 0x10000 or last is None or last >= len(self.d):
             raise ValueError('damaged list at %#x (entry size %d, %d entries)' % (addr, es, n))
         return ef, n
 
@@ -203,7 +210,8 @@ class MachO:
     def section(self, key):
         """(address, size) of a section that's in the file in full."""
         a, s = self.sects[key]
-        if s and self.off(a + s - 1) is None: raise ValueError('%s,%s runs past the end of the file' % key)
+        last = self.off(a + s - 1) if s else 0
+        if last is None or last >= len(self.d): raise ValueError('%s,%s runs past the end of the file' % key)
         return a, s
 
     def classes(self):
@@ -250,6 +258,7 @@ class MachO:
         return out, cats
 
 if __name__ == '__main__':
+    if len(sys.argv) not in (3, 4): sys.exit('usage: python -I tools/objcdump.py <binary, .app or .ipa> <output.json> [image]')
     from twitchapp import TwitchApp, is_app
     src = sys.argv[1]
     try:

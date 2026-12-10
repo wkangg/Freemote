@@ -56,9 +56,7 @@ def check(m):
             if not isinstance(c, int) or not c: return None
             ml = m.ptr((m.ptr(c + 32) & ~7) + 32)
             if isinstance(ml, int) and ml:
-                o = m.off(ml); ef, n = u32(d, o), u32(d, o + 4)
-                if not ef & 0x80000000 and (ef & 0xFFFC < 24 or n > 0x10000):
-                    raise ValueError('damaged method list at %#x (entry size %d, %d entries)' % (ml, ef & 0xFFFC, n))
+                ef, n = m.list_header(ml, 24, 0xFFFC)  # raises ValueError on a damaged list
                 for i in range(n):
                     if ef & 0x80000000:  # relative: 12-byte entries
                         e = ml + 8 + i * 12
@@ -78,7 +76,9 @@ def check(m):
         imp = imp_of(c, sel)
         if not imp: return None
         o = m.off(c)
-        members = [m.ptr(c + 80 + j * 8) for j in range(max(0, u32(d, o + 56) - u32(d, o + 60) - 80) // 8)]
+        count = max(0, u32(d, o + 56) - u32(d, o + 60) - 80) // 8
+        if count > 4096: raise ValueError('class metadata at %#x has %d members' % (c, count))
+        members = [m.ptr(c + 80 + j * 8) for j in range(count)]
         fo = m.off(imp)
         for k in range(16):
             ins = u32(d, fo + 4 * k)
