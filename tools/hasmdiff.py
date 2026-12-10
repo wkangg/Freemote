@@ -27,14 +27,18 @@ def hasm(path):
     tool = os.environ.get('HBC_DISASSEMBLER') or shutil.which('hbc-disassembler')
     if not tool: raise SystemExit('hbc-disassembler not found: pip install hermes-dec, or set HBC_DISASSEMBLER')
     if os.path.exists(tool): tool = os.path.abspath(tool)
-    src = os.path.join(cache, digest + '.jsbundle')
-    with open(src, 'wb') as f: f.write(bundle)
+    # Per-run names, so concurrent runs on the same bundle don't share files; the finished output is renamed in place
+    fd, src = tempfile.mkstemp(suffix='.jsbundle', dir=cache)
+    with os.fdopen(fd, 'wb') as f: f.write(bundle)
+    fd, part = tempfile.mkstemp(suffix='.hasm.part', dir=cache)
+    os.close(fd)
     print('Disassembling %s (about 5 minutes) into %s' % (path, out), file=sys.stderr)
     try:
-        subprocess.run([tool, src, out + '.part'], check=True, stdout=subprocess.DEVNULL)
-        os.replace(out + '.part', out)
+        subprocess.run([tool, src, part], check=True, stdout=subprocess.DEVNULL)
+        os.replace(part, out)
     finally:
-        os.remove(src)
+        for f in (src, part):
+            if os.path.exists(f): os.remove(f)
     return out
 
 
@@ -66,16 +70,17 @@ def norm(line, loose):
     return out, int(fid.group(1)) if fid else None
 
 
-def body(funcs, fid, loose, depth=0, seen=None):
+def body(funcs, fid, loose, seen=None):
+    """fid's normalized lines with every closure it creates inlined, at any depth (seen stops recursion)."""
     seen = seen if seen is not None else set()
-    if fid in seen or depth > 6: return ['<rec>']
+    if fid in seen: return ['<rec>']
     seen.add(fid)
     out = []
     for line in funcs.get(fid, []):
         n, child = norm(line, loose)
         out.append(n)
         if child is not None:
-            out.append('{'); out += body(funcs, child, loose, depth + 1, seen); out.append('}')
+            out.append('{'); out += body(funcs, child, loose, seen); out.append('}')
     return out
 
 
