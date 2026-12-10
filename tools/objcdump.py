@@ -24,7 +24,7 @@ class MachO:
                     d = d[off:off + size]
                     break
         self.d = d
-        assert u32(d, 0) == 0xFEEDFACF, 'not 64-bit mach-o'
+        if len(d) < 32 or u32(d, 0) != 0xFEEDFACF: raise ValueError('not a 64-bit Mach-O (or no arm64 slice)')
         ncmds = u32(d, 16)
         o = 32
         self.segs = []
@@ -32,6 +32,7 @@ class MachO:
         self.base = None
         self.imports = []
         self.cryptid = None
+        self.export_trie = None  # (file offset, size)
         for _ in range(ncmds):
             cmd, size = u32(d, o), u32(d, o + 4)
             if cmd == 0x19:
@@ -50,7 +51,38 @@ class MachO:
                 self.parse_fixups(u32(d, o + 8))
             elif cmd == 0x2C:
                 self.cryptid = u32(d, o + 16)
+            elif cmd == 0x80000033:  # LC_DYLD_EXPORTS_TRIE
+                self.export_trie = (u32(d, o + 8), u32(d, o + 12))
+            elif cmd in (0x22, 0x80000022) and u32(d, o + 44):  # LC_DYLD_INFO(_ONLY)
+                self.export_trie = (u32(d, o + 40), u32(d, o + 44))
             o += size
+
+    def exports(self, name):
+        """Whether the symbol (e.g. '_RCTGetLogFunction') is in the export trie."""
+        if not self.export_trie: return False
+        d, (start, size) = self.d, self.export_trie
+        def uleb(o):
+            v = shift = 0
+            while True:
+                b = d[o]; o += 1
+                v |= (b & 0x7F) << shift; shift += 7
+                if b < 0x80: return v, o
+        want, i, node = name.encode(), 0, start
+        for _ in range(len(want) + 1):  # each edge takes at least one character
+            info, o = uleb(node)
+            if i == len(want): return info > 0
+            o += info
+            count, o = d[o], o + 1
+            for _ in range(count):
+                e = d.index(b'\0', o)
+                edge = d[o:e]
+                child, o = uleb(e + 1)
+                if edge and want.startswith(edge, i):
+                    i, node = i + len(edge), start + child
+                    break
+            else: return False
+            if node >= start + size: return False
+        return False
 
     def parse_fixups(self, off):
         d = self.d
@@ -111,6 +143,19 @@ class MachO:
         es, n = u32(self.d, o), u32(self.d, o + 4)
         return [self.cstr(self.ptr(addr + 8 + i * es + 8)) for i in range(n)]
 
+    def ivar_layout(self, addr):
+        """{name: [offset, size]} from the ivar list. The offset is None when the runtime computes it (its variable is
+        zero-filled, e.g. after a resilient type such as Foundation's Date), and so is a size of 0."""
+        if not isinstance(addr, int) or not addr: return {}
+        o = self.off(addr)
+        es, n, out = u32(self.d, o), u32(self.d, o + 4), {}
+        for i in range(n):
+            e = addr + 8 + i * es
+            var, eo = self.ptr(e), self.off(e)
+            vo = self.off(var) if isinstance(var, int) else None
+            out[self.cstr(self.ptr(e + 8))] = [(u32(self.d, vo) or None) if vo is not None else None, u32(self.d, eo + 28) or None]  # isa is at 0
+        return out
+
     def cls(self, addr):
         name_of = lambda a: a[1].replace('_OBJC_CLASS_$_', '') if isinstance(a, tuple) else (self.ro(a) or {}).get('name')
         isa = self.ptr(addr)
@@ -118,8 +163,8 @@ class MachO:
         ro = self.ro(addr) or {}
         meta = self.ro(isa) if isinstance(isa, int) else {}
         return {'name': ro.get('name'), 'super': name_of(sup) if sup else None,
-                'ivars': ro.get('ivars', []), 'methods': ro.get('methods', []),
-                'classMethods': (meta or {}).get('methods', [])}
+                'ivars': ro.get('ivars', []), 'ivarLayout': ro.get('ivarLayout', {}),
+                'methods': ro.get('methods', []), 'classMethods': (meta or {}).get('methods', [])}
 
     def ro(self, addr):
         if not isinstance(addr, int): return None
@@ -129,7 +174,7 @@ class MachO:
         o = self.off(data)
         if o is None: return None
         return {'name': self.cstr(self.ptr(data + 24)), 'methods': self.methods(self.ptr(data + 32)),
-                'ivars': self.ivars(self.ptr(data + 48))}
+                'ivars': self.ivars(self.ptr(data + 48)), 'ivarLayout': self.ivar_layout(self.ptr(data + 48))}
 
     def classes(self):
         out = []
@@ -140,7 +185,11 @@ class MachO:
                     c = self.ptr(a + i * 8)
                     if isinstance(c, int):
                         try: out.append(self.cls(c))
-                        except Exception as e: out.append({'name': '?err %s' % e})
+                        except Exception as e:
+                            try: name = self.ro(c)['name']
+                            except Exception: name = None
+                            out.append({'name': name, 'error': str(e) or type(e).__name__, 'super': None,
+                                        'ivars': [], 'methods': [], 'classMethods': []})
         cats = []
         for key in (('__DATA', '__objc_catlist'), ('__DATA_CONST', '__objc_catlist')):
             if key in self.sects:

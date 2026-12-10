@@ -38,12 +38,14 @@ def mangled(m, addr):
 def typed_records(m):
     """Yields (type name, [(field name, mangled type)]) for every type with field metadata."""
     d = m.d
+    if ('__TEXT', '__swift5_fieldmd') not in m.sects: raise ValueError('no __swift5_fieldmd section')
     a, s = m.sects[('__TEXT', '__swift5_fieldmd')]
     p = a
     while p < a + s:
         o = m.off(p)
         tref = i32(d, o)
         rsz, nf = struct.unpack_from('<HI', d, o + 10)
+        if rsz < 12 or p + 16 + nf * rsz > a + s: raise ValueError('bad field record at %#x' % p)
         fields = []
         for i in range(nf):
             fo = p + 16 + i * rsz; ff = m.off(fo)
@@ -51,11 +53,6 @@ def typed_records(m):
             fields.append((m.cstr(fo + 8 + nn) if nn else '', mangled(m, fo + 4 + tn) if tn else ''))
         yield (mangled(m, p + tref) if tref else ''), fields
         p += 16 + nf * rsz
-
-
-def records(m):
-    """Yields each type's [(field name, mangled type)] (as TwitchAdBlock's fields.py does)."""
-    for _, fields in typed_records(m): yield fields
 
 
 if __name__ == '__main__':

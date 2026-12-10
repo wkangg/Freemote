@@ -14,17 +14,20 @@ python -I tools/check.py tv.twitch-32.4.ipa --dylib com.gilesgc.freemote_1.0.0_i
 
 1. **Hook targets.** Every `%hook` class (resolved through `%init(Name = objc_getClass("…"))`) and its hooked methods,
    and every `objc_getClass` / `NSClassFromString` class, read from `src/`, plus the methods and ivars in `MEMBERS`,
-   exist in the app. Superclasses and categories (Swift `@objc` extensions) are followed. Kotlin/Native `KMPMC*` methods are looked up in
-   `KMPMCKotlinSelectorsHolder`, since K/N adds them in `+initialize`. Hooks on classes only known at runtime (the KMP
-   chat connection manager) are mapped in `RUNTIME_CLASSES`. A method inherited from UIKit can't be confirmed (the
-   chain leaves the app) and passes with a note. `LEGACY` lists 31.x ObjC methods that 32.0 dropped. If `src/` reads a
-   new ivar by name, the check asks for it to be added to `MEMBERS`.
+   exist in the app. Superclasses and categories (Swift `@objc` extensions) are followed. Kotlin/Native `KMPMC*` methods
+   are looked up in `KMPMCKotlinSelectorsHolder`, since K/N adds them in `+initialize`. The holder lists every exported
+   selector, so this confirms the selector still exists, not that its class still has it. Hooks on classes only known
+   at runtime (the KMP chat connection manager) are mapped in `RUNTIME_CLASSES`. A method inherited from UIKit can't be
+   confirmed (the chain leaves the app), so it passes only if listed in `INHERITED`. `LEGACY` lists 31.x ObjC methods
+   that 32.0 dropped. If `src/` reads a new ivar by name, the check asks for it to be added to `MEMBERS`.
 2. **Swift layouts.** The stored properties Freemote reads by layout have the expected types (`FIELDS`), the
-   `TWChatMessage` fields are in the order `hasKnownChatMessageLayout` assumes (`ORDER`), and `MessageID` and
-   `Identity` start as their hand-written decoders expect (`LAYOUTS`).
+   `TWChatMessage` fields are in the order `hasKnownChatMessageLayout` assumes (`ORDER`) with the ivar sizes and,
+   where the binary has their offsets, the spacing it checks (`IVAR_SIZES`, `GAPS`), and `MessageID` and `Identity`
+   have exactly the fields their hand-written decoders and sizes expect (`LAYOUTS`).
 3. **Emote size vtable.** `imageSizeVTableEntries`'s checks from `Tweak.x`, run statically (`vtable.py`).
 4. **Strings.** What Freemote matches (`STRINGS`): the names the React Native patch looks for, the emote card's
-   "Twitch Global Emote", and the persisted query hashes from `src/Chat/FMChannelPoints.m`.
+   "Twitch Global Emote" and the persisted query hashes from `src/Chat/FMChannelPoints.m`. The React log functions
+   `Tweak.x` looks up with `dlsym` must be in React's export trie (`EXPORTS`).
 5. **Changed queries.** The text of each GQL document Freemote rewrites, answers or sends (`QUERIES`, plus every fragment
    they spread) matches `known-queries.json`. Changes are listed as `-old +new` words. After reviewing them, accept
    with `--update`, which stores the text from the build given, and commit the JSON with the version bump.
@@ -34,7 +37,7 @@ python -I tools/check.py tv.twitch-32.4.ipa --dylib com.gilesgc.freemote_1.0.0_i
    and that fails too, as does a build without git, from a commit this clone doesn't have (fetch first), or a truncated
    or damaged dylib or `.deb`. Without a dylib the summary says so.
 
-When hooks change, update `MEMBERS`, `FIELDS` or `STRINGS` for anything the source parse can't see.
+When hooks change, update `MEMBERS`, `FIELDS`, `STRINGS` or `EXPORTS` for anything the source parse can't see.
 
 Other scripts:
 
@@ -56,5 +59,4 @@ Other scripts:
   classes included) to JSON, for diffing two versions. Only `@objc`-visible methods appear.
 
 `image` is `Twitch` for the main binary or a framework name (`TwitchKit`, `TwitchCore`, `React`, `KMPMobileChat`, ...).
-`twitchapp.py` is the shared reader for apps and IPAs. `objcdump.py`, `gql.py` and `fields.py` are supersets of
-TwitchAdBlock's (same `MachO`, `docs`/`names` and `records`), plus reading apps and IPAs and resolved type names.
+`twitchapp.py` is the shared reader for apps and IPAs.

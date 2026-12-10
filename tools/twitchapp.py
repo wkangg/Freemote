@@ -56,7 +56,8 @@ class TwitchApp:
         return self.read(self.binary_path(image))
 
     def plist(self, rel='Info.plist'):
-        return plistlib.loads(self.read(rel))
+        try: return plistlib.loads(self.read(rel))
+        except Exception as e: raise SystemExit('%s: %s is damaged in the app: %s' % (self.path, rel, e))
 
     def version(self, rel='Info.plist'):
         return self.plist(rel).get('CFBundleShortVersionString')

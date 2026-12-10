@@ -6,10 +6,13 @@
 Audits (exit 1 if any fails):
   1. Hook targets: every class and method hooked in src/ (%hook blocks, with their %init class), every
      objc_getClass/NSClassFromString class, and the members listed in MEMBERS exist in the app (superclasses
-     followed; Kotlin/Native KMPMC* methods via KMPMCKotlinSelectorsHolder, since K/N adds them in +initialize).
-  2. Swift layouts: the stored properties Freemote reads by layout have the expected types and order.
+     followed; methods inherited from UIKit only if listed in INHERITED). Kotlin/Native adds KMPMC* methods in
+     +initialize, so those are found on KMPMCKotlinSelectorsHolder, which lists every exported selector: that confirms
+     the selector still exists, not that its class still has it.
+  2. Swift layouts: the stored properties Freemote reads by layout have the expected types, order and spacing.
   3. Emote size vtable: Tweak.x's imageSizeVTableEntries checks, run statically (tools/vtable.py).
-  4. Strings: the GQL operations, persisted query hashes and React Native names Freemote matches.
+  4. Strings: the GQL operations, persisted query hashes and React Native names Freemote matches, and the React
+     functions it looks up with dlsym.
   5. Changed queries: the text of the GQL documents Freemote rewrites or answers matches tools/known-queries.json.
      After reviewing a change, accept it with --update.
   6. Built dylib: when the input is a patched IPA with Freemote.dylib (or --dylib is given, a .dylib or .deb), the
@@ -69,9 +72,10 @@ LEGACY = {
     '_TtC9TwitchKit13TWChatMessage': ['-messageID', '-senderId', '-date'],
 }
 # Swift stored properties Tweak.x reads by layout: (class, field, expected mangled type), looked up on the class and its
-# superclasses. Optional class references (Sg) are read with object_getIvar; the rest are read as raw memory.
+# superclasses. Class references (optional or not) are read with object_getIvar (swiftIvar); the rest as raw memory.
 FIELDS = [
     ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'useDefaultBackgroundColor', 'Sb'),
+    ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'customImageView', '<TwitchImageView>'),
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_titleTextView', 'So10UITextViewCSg'),
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_subtitleLabel', 'So7UILabelCSg'),
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_labelsStackView', 'So11UIStackViewCSg'),
@@ -82,12 +86,17 @@ FIELDS = [
     ('_TtC9TwitchKit13TWChatMessage', 'senderIdentity', '<10TwitchCore8IdentityV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'date', '<10Foundation4DateV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'messageID', '<MessageID>Sg'),
+    ('_TtC9TwitchKit13TWChatMessage', 'color', 'So7UIColorCSg'),  # 8-byte aligned, after messageID's 24
 ]
 # Field order hasKnownChatMessageLayout relies on (consecutive), and value types decoded by hand
 ORDER = ('_TtC9TwitchKit13TWChatMessage', ['senderIdentity', 'badges', 'date', 'messageID', 'color'])
-LAYOUTS = [  # (image, type name, the fields it must start with, as 'name : type')
+# The spacing it checks, as ivar sizes: senderIdentity to badges is 56, messageID (17) padded to color is 24. Where
+# both offsets are in the binary (the runtime computes those after the resilient Date), their gap is checked too.
+IVAR_SIZES = {'senderIdentity': 56, 'messageID': 17}
+GAPS = [('senderIdentity', 'badges', 56), ('date', 'messageID', 16), ('messageID', 'color', 24)]
+LAYOUTS = [  # (image, type name, all its fields, as 'name : type'); hasKnownChatMessageLayout relies on their sizes
     ('TwitchKit', '<MessageID>', ['live : SS', 'whisper : SS']),
-    ('TwitchCore', '<Identity>', ['id : <s6UInt32V>', 'name : SS']),
+    ('TwitchCore', '<Identity>', ['id : <s6UInt32V>', 'name : SS', 'rawDisplayName : SSSg', 'displayName : SS']),
 ]
 STRINGS = {
     'Twitch': [b'Twitch Global Emote'],
@@ -98,6 +107,7 @@ STRINGS = {
         b'historyMessageCount', b'pausedWindow', b'createStore', b'cloneElement', b'nativeLoggingHook',
         b'RN$registerCallableModule', b'irc-ws.chat.twitch.tv'],
 }
+EXPORTS = {'React': ['_RCTGetLogFunction', '_RCTSetLogFunction']}  # dlsym'd by Tweak.x
 # GQL documents Freemote rewrites, answers or sends, with the fragments they spread (added automatically)
 QUERIES = {
     'TwitchGraphQLAPI': ['query ChatHistory', 'query EmoteCard', 'query VideoCommentsByContentOffset',
@@ -105,6 +115,9 @@ QUERIES = {
     'main.jsbundle': ['query ChatHistory', 'query EmoteCard', 'query ChatEmoteSets'],
 }
 SYSTEM = re.compile(r'(__)?(NS|UI|CA)[A-Z]')
+# Hooked methods that a class only inherits from UIKit, which isn't in the checked images
+INHERITED = {'-didMoveToWindow'}
+CLASS_LOOKUP = r'(?:objc_getClass|NSClassFromString)\(\s*@?"([\w.]+)"\s*\)'
 
 
 def swift_class_name(name):
@@ -125,18 +138,17 @@ def parse_source():
         texts.append(re.sub(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*',
                             lambda m: m.group(0) if m.group(0).startswith('"') else ' ', text, flags=re.S))
     for text in texts:
-        variables.update(re.findall(r'(\w+)\s*=\s*objc_getClass\(\s*"(\w+)"\s*\)', text))
+        variables.update((v, swift_class_name(n)) for v, n in re.findall(r'(\w+)\s*=\s*' + CLASS_LOOKUP, text))
         for args in re.findall(r'%init\(([^;]*)\);', text):
-            for name, value in re.findall(r'(\w+)\s*=\s*([^,]+?)\s*(?:,|\)$|$)', args):
-                m = re.match(r'objc_getClass\(\s*"(\w+)"\s*\)', value)
-                aliases[name] = m.group(1) if m else value.split()[0]
-        lookups |= {swift_class_name(n) for n in
-                    re.findall(r'(?:objc_getClass|NSClassFromString)\(\s*@?"([\w.]+)"\s*\)', text)}
+            for name, value in re.findall(r'(\w+)\s*=\s*([^,]+?)\s*(?:,|$)', args):
+                m = re.match(CLASS_LOOKUP, value)
+                aliases[name] = swift_class_name(m.group(1)) if m else value.split()[0]
+        lookups |= {swift_class_name(n) for n in re.findall(CLASS_LOOKUP, text)}
         lookups |= set(re.findall(r'%c\(\s*(\w+)\s*\)', text))
         ivars |= set(re.findall(r'(?:class_getInstanceVariable|swiftIvar|ivarAddress|MSHookIvar<[^>]*>)\([^,]+,\s*"([^"]+)"\s*\)', text))
         for cls, body in re.findall(r'%hook\s+(\w+)(.*?)%end', text, re.S):
             sels = hooks.setdefault(cls, [])
-            for new, kind, sig in re.findall(r'(%new[^\n]*\s*)?^\s*([-+])\s*\([^)]*\)\s*([^{;]*)\{', body, re.M):
+            for new, kind, sig in re.findall(r'(%new(?:\([^)\n]*\))?\s*)?^\s*([-+])\s*\([^)]*\)\s*([^{;]*)\{', body, re.M):
                 if new: continue
                 while True:  # drop argument types, which can nest: (void (^)(void))
                     stripped = re.sub(r'\([^()]*\)', ' ', sig)
@@ -189,9 +201,12 @@ def main():
         rel = app.binary_path(image)
         if not app.exists(rel):
             fail('1. hook targets', 'image %s is missing' % image); continue
-        machos[image] = MachO(app.binary(image))
-        if machos[image].cryptid: sys.exit('ERROR: %s is encrypted (cryptid %d); use a decrypted IPA' % (rel, machos[image].cryptid))
-        cls, cats = machos[image].classes()
+        try:
+            machos[image] = MachO(app.binary(image))
+            if machos[image].cryptid: sys.exit('ERROR: %s is encrypted (cryptid %d); use a decrypted IPA' % (rel, machos[image].cryptid))
+            cls, cats = machos[image].classes()
+        except (ValueError, IndexError, KeyError, TypeError, struct.error) as e:
+            sys.exit('ERROR: can\'t read %s: %s' % (rel, e or type(e).__name__))
         for c in cls:
             if c.get('name'): classes[c['name']] = c
         categories += cats
@@ -246,12 +261,15 @@ def main():
             if SYSTEM.match(cls): ok(cls + ' (system class)')
             else: fail('1. hook targets', 'class %s is missing' % cls)
             continue
+        broken = [c for c in chain(cls) if classes[c].get('error')]
+        if broken:
+            fail('1. hook targets', 'class %s couldn\'t be read: %s' % (broken[0], classes[broken[0]]['error'])); continue
         ok(cls)
         for m in sorted(targets[cls]):
             n_checked += 1
             problem = lookup(cls, m)
-            # Inherited from UIKit: the chain leaves the checked images, so it can't be confirmed here
-            if problem and re.search(r'ends at (UI|NS|CA)[A-Z]', problem): ok('%s %s (inherited from %s?)' % (cls, m, problem.split()[-1].rstrip(')')))
+            if problem and m in INHERITED and re.search(r'ends at (UI|NS|CA)[A-Z]', problem):
+                ok('%s %s (inherited from %s)' % (cls, m, problem.split()[-1].rstrip(')')))
             elif problem: fail('1. hook targets', '%s %s %s' % (cls, m, problem))
             else: ok('%s %s' % (cls, m))
     for cls, members in LEGACY.items():
@@ -261,18 +279,29 @@ def main():
     # 2. Swift layouts
     types = {}  # '<Name>' -> [(image, fields)]; names can repeat across types
     for image in ('Twitch', 'TwitchKit', 'TwitchCore'):
-        for name, fields in typed_records(machos[image]) if image in machos else ():
-            types.setdefault(name, []).append((image, fields))
+        try:
+            for name, fields in typed_records(machos[image]) if image in machos else ():
+                types.setdefault(name, []).append((image, fields))
+        except (ValueError, IndexError, TypeError, struct.error) as e:  # TypeError: an address outside the file
+            fail('2. swift layouts', 'can\'t read %s\'s field metadata: %s' % (image, e))
     for cls, field, want in FIELDS:
         got = sorted({t for c in chain(cls) for _, fields in types.get('<%s>' % short_name(c), []) for n, t in fields if n == field})
         check(got == [want], '2. swift layouts', '%s.%s : %s%s' % (short_name(cls), field, want, '' if got == [want] else ' (found %s)' % (got or 'nothing')))
     cls, order = ORDER
     seqs = [[n for n, _ in fields] for _, fields in types.get('<%s>' % short_name(cls), [])]
-    check(any(' '.join(order) in ' '.join(s) for s in seqs), '2. swift layouts',
+    check(any(s[i:i + len(order)] == order for s in seqs for i in range(len(s))), '2. swift layouts',
           '%s fields in order %s (found %s)' % (short_name(cls), ', '.join(order), seqs))
-    for image, name, start in LAYOUTS:
-        got = [['%s : %s' % f for f in fields[:len(start)]] for img, fields in types.get(name, []) if img == image]
-        check(start in got, '2. swift layouts', '%s %s starts with %s (found %s)' % (image, name, ', '.join(start), got))
+    layout = classes.get(cls, {}).get('ivarLayout', {})
+    for name, size in IVAR_SIZES.items():
+        got = layout.get(name, [None, None])[1]
+        check(got == size, '2. swift layouts', '%s.%s is %d bytes (found %s)' % (short_name(cls), name, size, got))
+    for a, b, gap in GAPS:
+        (oa, _), (ob, _) = layout.get(a, [None, None]), layout.get(b, [None, None])
+        if oa is not None and ob is not None:
+            check(ob - oa == gap, '2. swift layouts', '%s.%s is %d bytes after %s (found %d)' % (short_name(cls), b, gap, a, ob - oa))
+    for image, name, want in LAYOUTS:  # an image can have several types of the same name
+        got = [['%s : %s' % f for f in fields] for img, fields in types.get(name, []) if img == image]
+        check(want in got, '2. swift layouts', '%s %s is %s (found %s)' % (image, name, ', '.join(want), got))
 
     # 3. Emote size vtable
     good, lines = vtable.check(machos['Twitch'])
@@ -283,6 +312,12 @@ def main():
 
     # 4. Strings
     data = {'Twitch': machos['Twitch'].d, 'TwitchGraphQLAPI': app.binary('TwitchGraphQLAPI'), 'main.jsbundle': bundle}
+    def exported(image, symbol):
+        try: return image in machos and machos[image].exports(symbol)
+        except (IndexError, ValueError): return False  # a damaged export trie
+    for image, symbols in EXPORTS.items():
+        for s in symbols:
+            check(exported(image, s), '4. strings', '%s exported by %s' % (s, image))
     strings = {k: list(v) for k, v in STRINGS.items()}
     with io.open(os.path.join(REPO, 'src', 'Chat', 'FMChannelPoints.m'), encoding='utf-8') as f:
         strings['TwitchGraphQLAPI'] += [h.encode() for h in re.findall(r'Hash = @"([0-9a-f]{64})"', f.read())]
@@ -327,7 +362,8 @@ def main():
                 if tag == 'delete': changes.append('-' + removed)
                 elif tag == 'insert': changes.append('+' + added)
                 elif tag == 'replace': changes.append('-%s +%s' % (removed, added))
-            fail('5. changed queries', '%s: %s' % (name, '; '.join(changes)[:600]))
+            text = '; '.join(changes) or 'whitespace only: ' + ' | '.join(repr(t) for t in now)
+            fail('5. changed queries', '%s: %s' % (name, text[:600]))
     for name in sorted(set(stored) - set(current)):
         print('Stored in known-queries.json but no longer tracked or found: ' + name)
 
@@ -349,7 +385,8 @@ def main():
         else: ok('%s built from %s' % (where, built))
 
     print('Checked %d hook targets, %d fields, %d strings, %d queries, %s in %.1f s' % (
-        n_checked, len(FIELDS) + 1 + len(LAYOUTS), sum(map(len, strings.values())), len(current),
+        n_checked, len(FIELDS) + 1 + len(IVAR_SIZES) + len(LAYOUTS), sum(map(len, strings.values())) +
+        sum(map(len, EXPORTS.values())), len(current),
         where if dylib is not None else 'no dylib (patched IPA or --dylib)', time.monotonic() - t0))
     for audit in sorted(failures):
         print('\nFAIL %s' % audit)
@@ -364,9 +401,11 @@ def stale_check(dylib):
     try:
         m = MachO(dylib)
     except Exception: return 'ERROR not a Mach-O dylib'
+    if struct.unpack_from('<I', m.d, 12)[0] != 6: return 'ERROR not a Mach-O dylib'  # MH_DYLIB
     if any(fileoff + filesize > len(m.d) for _, _, fileoff, filesize in m.segs): return 'ERROR it\'s truncated'
-    # "Freemote 1.0.0+abc1234" (Settings) or "Freemote/1.0.0+abc1234" (User-Agent); no "+<hash>" without git
-    marker = re.search(rb'Freemote[ /]\d[\w.~]*(?:\+([0-9a-f]{7,40})(-dirty)?)?(?=\x00)', dylib)
+    # "Freemote 1.0.0+abc1234" (Settings) or "Freemote/1.0.0+abc1234" (User-Agent); no "+<hash>" without git. m.d is
+    # the arm64 slice of a fat dylib.
+    marker = re.search(rb'Freemote[ /]\d[\w.~]*(?:\+([0-9a-f]{7,40})(-dirty)?)?(?=\x00)', m.d)
     if not marker: return 'ERROR no "Freemote <version>+<commit>" build marker in it'
     if not marker.group(1): return 'ERROR built without git, so its source is unknown'
     h = marker.group(1).decode()
@@ -395,7 +434,9 @@ def dylib_from_deb(path):
     o = 8
     try:
         while o + 60 <= len(d):
-            name, size = d[o:o + 16].decode().strip(), int(d[o + 48:o + 58])
+            name, field = d[o:o + 16].decode().strip(), d[o + 48:o + 58].strip()
+            if not field.isdigit(): raise ValueError('%s has a bad size %r' % (name, field))  # a negative size would loop
+            size = int(field)
             if o + 60 + size > len(d): raise ValueError('%s is cut short' % name)
             if name.startswith('data.tar'):
                 with tarfile.open(fileobj=io.BytesIO(d[o + 60:o + 60 + size])) as t:

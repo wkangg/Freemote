@@ -93,6 +93,7 @@ def check(m):
     expect(u32(d, m.off(img)) == 0x10 and m.ptr(ms + (off + IMAGE_SIZE_INDEX) * 8) == rel(img + 4),
            'entry %d is an instance method holding its own impl' % IMAGE_SIZE_INDEX)
     n = u32(d, m.off(cov))
+    expect(n <= 64, 'ChatMessageString has %d overrides (Tweak.x gives up above 64)' % n)
     overridden = []
     found = False
     for i in range(n):
@@ -103,17 +104,21 @@ def check(m):
         found |= meth == img and m.ptr(cms + (off + IMAGE_SIZE_INDEX) * 8) == impl
     out.append('     ChatMessageString overrides entries %s' % ', '.join(map(str, overridden)))
     expect(found, 'ChatMessageString overrides entry %d and holds that override' % IMAGE_SIZE_INDEX)
+    # swiftMethodEntry: the first of the thunk's calls (up to ret) that's one of the class's members (from metadata + 80)
     imp = imp_of(ms, 'fontAtCharacterIndex:')
-    font_slot = m.ptr(ms + (off + FONT_INDEX) * 8)
-    calls = False
+    o = m.off(ms)
+    members = [m.ptr(ms + 80 + j * 8) for j in range(max(0, u32(d, o + 56) - u32(d, o + 60) - 80) // 8)]
+    entry = None
     if imp:
         fo = m.off(imp)
         for k in range(16):
             ins = u32(d, fo + 4 * k)
             if ins == 0xD65F03C0: break  # ret
             if ins & 0xFC000000 == 0x94000000:  # bl
-                calls |= imp + 4 * k + 4 * (((ins & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) == font_slot
-    expect(calls, 'fontAtCharacterIndex:\'s thunk calls entry %d' % FONT_INDEX)
+                target = imp + 4 * k + 4 * (((ins & 0x3FFFFFF) ^ 0x2000000) - 0x2000000)
+                if target in members:
+                    entry = members.index(target) + 10 - off; break
+    expect(entry == FONT_INDEX, 'fontAtCharacterIndex:\'s thunk calls entry %d (found %s)' % (FONT_INDEX, entry))
     return ok, out
 
 

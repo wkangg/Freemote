@@ -6,15 +6,14 @@
 import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Any whitespace between the keyword and the name; the name is followed by ( { or a directive, or "on" (fragments)
-OPERATION = re.compile(rb'(query|mutation|subscription|fragment)\s+([A-Za-z_][A-Za-z0-9_]*)(?=(?:\s|#[^\n]*)*(?:[({@]|on\s))')
+# Whitespace, a comma (insignificant in GraphQL) or a whole # comment (the lookahead stops a comment from matching
+# part of itself, which backtracks exponentially on a run of #)
+IGNORED = rb'(?:[\s,]|#[^\n]*(?![^\n]))'
+# The name is followed by ( { or a directive, or "on" (fragments)
+OPERATION = re.compile(rb'(query|mutation|subscription|fragment)' + IGNORED + rb'+([A-Za-z_][A-Za-z0-9_]*)(?='
+                       + IGNORED + rb'*(?:[({@]|on' + IGNORED + rb'))')
 # A directive or a fragment's "on Type"
-HEADER = re.compile(rb'(?:\s|#[^\n]*)*(?:@[A-Za-z_]\w*|on(?:\s|#[^\n]*)+[A-Za-z_]\w*)')
-
-
-def names(data):
-    """'query Name' keys of every GQL operation/fragment in the bytes."""
-    return {m.group(1).decode() + ' ' + m.group(2).decode() for m in OPERATION.finditer(data)}
+HEADER = re.compile(IGNORED + rb'*(?:@[A-Za-z_]\w*|on' + IGNORED + rb'+[A-Za-z_]\w*)')
 
 
 def read(path):
@@ -23,11 +22,15 @@ def read(path):
 
 def matching(data, i, open_, close):
     """Index of the bracket closing the one at i, or -1 if it isn't closed within 200 KB. Brackets inside
-    "strings" (productName: "turbo") and # comments don't count."""
+    "strings" (productName: "turbo"), triple-quoted block strings and # comments don't count."""
     depth, j, end = 0, i, min(len(data), i + 200000)
     while j < end:
         c = data[j]
-        if c == 34:  # "string", with \" escapes
+        if data.startswith(b'"""', j):  # block string, with \""" escapes
+            j += 3
+            while j < end and not data.startswith(b'"""', j): j += 4 if data.startswith(b'\\"""', j) else 1
+            j += 2
+        elif c == 34:  # "string", with \" escapes
             j += 1
             while j < end and data[j] != 34: j += 2 if data[j] == 92 else 1
         elif c == 35:  # comment to the end of the line
@@ -46,7 +49,7 @@ def docs(data):
     for m in OPERATION.finditer(data):
         i = m.end()
         while True:  # skip the variable list, directives (with their arguments) and "on Type"
-            while i < len(data) and data[i] in b' \t\r\n#':  # whitespace and # comments
+            while i < len(data) and data[i] in b' \t\r\n,#':  # whitespace, commas and # comments
                 if data[i] == 35:
                     while i < len(data) and data[i] not in b'\r\n': i += 1
                 else: i += 1
