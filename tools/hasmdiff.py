@@ -76,7 +76,7 @@ def norm(line, loose):
 
 
 def body(funcs, fid, loose, seen=None):
-    """fid's normalized lines with every closure it creates inlined, at any depth (seen stops recursion)."""
+    """fid's normalized lines with every closure it creates inlined, at any depth (seen holds the active stack and stops recursion)."""
     seen = seen if seen is not None else set()
     if fid in seen: return ['<rec>']
     seen.add(fid)
@@ -86,6 +86,7 @@ def body(funcs, fid, loose, seen=None):
         out.append(n)
         if child is not None:
             out.append('{'); out += body(funcs, child, loose, seen); out.append('}')
+    seen.discard(fid)  # only the active stack counts, so a closure made twice isn't marked <rec>
     return out
 
 

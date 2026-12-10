@@ -20,11 +20,12 @@ class MachO:
             n = struct.unpack_from('>I', d, 4)[0]
             for i in range(n):
                 cpu, sub, off, size, al = struct.unpack_from('>IIIII', d, 8 + i * 20)
-                if cpu == 0x0100000C:
+                if cpu == 0x0100000C and sub & 0xFF != 2:  # arm64, not arm64e
                     d = d[off:off + size]
                     break
         self.d = d
         if len(d) < 32 or u32(d, 0) != 0xFEEDFACF: raise ValueError('not a 64-bit Mach-O (or no arm64 slice)')
+        if u32(d, 8) & 0xFF == 2: raise ValueError('arm64e Mach-O: its authenticated pointers aren\'t decoded')
         ncmds = u32(d, 16)
         o = 32
         self.segs = []
@@ -72,7 +73,7 @@ class MachO:
         want, i, node = name.encode(), 0, start
         for _ in range(len(want) + 1):  # each edge takes at least one character
             info, o = uleb(node)
-            if o + info > size: raise IndexError('export trie terminal past its end')
+            if o + info > len(d): raise IndexError('export trie terminal past its end')
             if i == len(want): return info > 0
             o += info
             count, o = d[o], o + 1

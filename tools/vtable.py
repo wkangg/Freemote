@@ -85,14 +85,12 @@ def check(m):
         ok &= bool(cond)
         out.append('%-4s %s' % ('OK' if cond else 'BAD', text))
 
-    # The ObjC thunks first, as hookEmoteSizes does: the vtable is only used when neither class has one
+    # The ObjC thunks first, as hookEmoteSizes does: it falls back to the vtable only when neither thunk gives an entry
     sel = 'sizeOfImageAttachmentAtCharacterIndex:'
-    has = [imp_of(c, sel) is not None for c in (ms, cms)]
-    if any(has):
-        expect(all(has), 'both MessageString and ChatMessageString have %s (found %s)' % (sel, has))
-        for c, name in ((ms, 'MessageString'), (cms, 'ChatMessageString')):
-            entry = thunk_entry(c, sel)
-            expect(entry is not None, '%s\'s %s thunk calls one of its vtable entries (found %s)' % (name, sel, entry))
+    entries = [thunk_entry(c, sel) if imp_of(c, sel) is not None else None for c in (ms, cms)]
+    if any(e is not None for e in entries):
+        for e, name in zip(entries, ('MessageString', 'ChatMessageString')):
+            expect(e is not None, '%s\'s %s thunk calls one of its vtable entries (found %s)' % (name, sel, e))
         return ok, out
 
     for name, c in (('MessageString', ms), ('ChatMessageString', cms)):

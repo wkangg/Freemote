@@ -26,7 +26,7 @@ python -I tools/check.py tv.twitch-32.4.ipa --dylib com.gilesgc.freemote_1.0.0_i
    `TwitchCore.Identity` have exactly the fields their hand-written decoders and sizes expect (`LAYOUTS`). Types are
    matched by their full name, so another type with the same short name (`TwitchCore.Game.Identity`) doesn't count.
 3. **Emote size vtable.** `hookEmoteSizes`'s choice from `Tweak.x`, run statically (`vtable.py`): 31.x's ObjC thunks
-   when both classes have one, otherwise `imageSizeVTableEntries`'s checks.
+   when either one leads to a vtable entry (then both must), otherwise `imageSizeVTableEntries`'s checks.
 4. **Strings.** What Freemote matches (`STRINGS`): the names the React Native patch looks for, the emote card's
    "Twitch Global Emote" and the persisted query hashes from `src/Chat/FMChannelPoints.m`. The React log functions
    `Tweak.x` looks up with `dlsym` must be in React's export trie (`EXPORTS`). `main.jsbundle` is searched as bytes:
