@@ -199,11 +199,17 @@ class MachO:
         return {'name': self.cstr(self.ptr(data + 24)), 'methods': self.methods(self.ptr(data + 32)),
                 'ivars': self.ivars(self.ptr(data + 48)), 'ivarLayout': self.ivar_layout(self.ptr(data + 48))}
 
+    def section(self, key):
+        """(address, size) of a section that's in the file in full."""
+        a, s = self.sects[key]
+        if s and self.off(a + s - 1) is None: raise ValueError('%s,%s runs past the end of the file' % key)
+        return a, s
+
     def classes(self):
         out = []
         for key in (('__DATA', '__objc_classlist'), ('__DATA_CONST', '__objc_classlist')):
             if key in self.sects:
-                a, s = self.sects[key]
+                a, s = self.section(key)
                 for i in range(s // 8):
                     try: c = self.ptr(a + i * 8)
                     except Exception as e:  # a truncated list: reported like a damaged class
@@ -224,7 +230,7 @@ class MachO:
         cats = []
         for key in (('__DATA', '__objc_catlist'), ('__DATA_CONST', '__objc_catlist')):
             if key in self.sects:
-                a, s = self.sects[key]
+                a, s = self.section(key)
                 for i in range(s // 8):
                     cat = {'category': None, 'class': None, 'methods': [], 'classMethods': []}
                     try:
