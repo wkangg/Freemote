@@ -1,17 +1,29 @@
 # Swift stored-property types, from __swift5_fieldmd.
 #   python -I tools/fields.py <Twitch.app or .ipa> <image> <part of a type name | field1,field2,...> [min matches]
-# image is Twitch (the main binary) or a framework name (TwitchKit, TwitchCore, ...). With field names, prints every type
-# that has at least <min matches> (default 1) of them; otherwise every type whose name contains the text.
-# Types are mangled, with <Name> for a type reference:
+# image is Twitch (the main binary) or a framework name (TwitchKit, TwitchCore, ...). With a comma (one field: "name,"),
+# prints every type that has at least <min matches> (default 1) of the fields; otherwise every type whose name contains
+# the text. Types are mangled, with <Module.Type> for a reference to a type in the same image (nested types include
+# their parents: <TwitchKit.TWChatMessage.MessageID>) and the mangled name for one in another image:
 #   ...Sg = Optional (nil is safe), <Name> without Sg = non-optional, _p = existential (never object_setIvar it), Sb = Bool
 import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from objcdump import MachO, i32
+from objcdump import MachO, i32, u32
 
 
 def context_name(m, addr):
+    """Module.Type.Nested for a type's context descriptor, following its parents (a relative, indirectable pointer at +4).
+    Contexts without a name (extensions, anonymous) show as '?'."""
     try:
-        return m.cstr(addr + 8 + i32(m.d, m.off(addr) + 8))
+        names = []
+        for _ in range(16):
+            kind = u32(m.d, m.off(addr)) & 0x1F
+            names.append(m.cstr(addr + 8 + i32(m.d, m.off(addr) + 8)) if kind in (0, 16, 17, 18) else '?')
+            v = i32(m.d, m.off(addr) + 4)
+            if kind == 0 or not v: break  # a module is the root
+            addr = addr + 4 + (v & ~1)
+            if v & 1: addr = m.ptr(addr)
+            if not isinstance(addr, int): names.append('?'); break
+        return '.'.join(reversed(names))
     except Exception:
         return '?'
 

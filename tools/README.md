@@ -2,7 +2,7 @@
 
 Scripts for checking a new Twitch release against what Freemote depends on. Python 3.9+, standard library only, no
 class-dump or unzip needed. Each takes a decrypted `.ipa`, an unzipped `Payload/Twitch.app`, `Payload/`, or the folder
-holding it, and runs from any directory:
+holding it, and runs from any directory (the examples are from the repo root):
 
 ```sh
 python -I tools/check.py tv.twitch-32.4.ipa                                        # a decrypted IPA
@@ -14,23 +14,29 @@ python -I tools/check.py tv.twitch-32.4.ipa --dylib com.gilesgc.freemote_1.0.0_i
 
 1. **Hook targets.** Every `%hook` class (resolved through `%init(Name = objc_getClass("…"))`) and its hooked methods,
    and every `objc_getClass` / `NSClassFromString` class, read from `src/`, plus the methods and ivars in `MEMBERS`,
-   exist in the app. Superclasses and categories (Swift `@objc` extensions) are followed. Kotlin/Native `KMPMC*` methods
-   are looked up in `KMPMCKotlinSelectorsHolder`, since K/N adds them in `+initialize`. The holder lists every exported
-   selector, so this confirms the selector still exists, not that its class still has it. Hooks on classes only known
-   at runtime (the KMP chat connection manager) are mapped in `RUNTIME_CLASSES`. A method inherited from UIKit can't be
+   exist in the app. Superclasses and categories (Swift `@objc` extensions) are followed. Kotlin/Native adds `KMPMC*`
+   methods in `+initialize`, so they're read from its per-class export tables in `KMPMobileChat`. Hooks on classes only
+   known at runtime (the KMP chat connection manager) are checked on `KMPMCKotlinSelectorsHolder`, which lists every
+   exported selector (`RUNTIME_CLASSES`). A method inherited from UIKit can't be
    confirmed (the chain leaves the app), so it passes only if listed in `INHERITED`. `LEGACY` lists 31.x ObjC methods
    that 32.0 dropped. If `src/` reads a new ivar by name, the check asks for it to be added to `MEMBERS`.
 2. **Swift layouts.** The stored properties Freemote reads by layout have the expected types (`FIELDS`), the
    `TWChatMessage` fields are in the order `hasKnownChatMessageLayout` assumes (`ORDER`) with the ivar sizes and,
-   where the binary has their offsets, the spacing it checks (`IVAR_SIZES`, `GAPS`), and `MessageID` and `Identity`
-   have exactly the fields their hand-written decoders and sizes expect (`LAYOUTS`).
-3. **Emote size vtable.** `imageSizeVTableEntries`'s checks from `Tweak.x`, run statically (`vtable.py`).
+   where the binary has their offsets, the spacing it checks (`IVAR_SIZES`, `GAPS`), and `TWChatMessage.MessageID` and
+   `TwitchCore.Identity` have exactly the fields their hand-written decoders and sizes expect (`LAYOUTS`). Types are
+   matched by their full name, so another type with the same short name (`TwitchCore.Game.Identity`) doesn't count.
+3. **Emote size vtable.** `hookEmoteSizes`'s choice from `Tweak.x`, run statically (`vtable.py`): 31.x's ObjC thunks
+   when both classes have one, otherwise `imageSizeVTableEntries`'s checks.
 4. **Strings.** What Freemote matches (`STRINGS`): the names the React Native patch looks for, the emote card's
    "Twitch Global Emote" and the persisted query hashes from `src/Chat/FMChannelPoints.m`. The React log functions
-   `Tweak.x` looks up with `dlsym` must be in React's export trie (`EXPORTS`).
+   `Tweak.x` looks up with `dlsym` must be in React's export trie (`EXPORTS`). `main.jsbundle` is searched as bytes:
+   Hermes stores its strings packed together, so a name can also match inside a longer one (`EmotePart` in
+   `insertChatEmotePartyBackdrop`), and a rename can go unnoticed. Check the JS patch on a device when the bundle changes.
 5. **Changed queries.** The text of each GQL document Freemote rewrites, answers or sends (`QUERIES`, plus every fragment
-   they spread) matches `known-queries.json`. Changes are listed as `-old +new` words. After reviewing them, accept
-   with `--update`, which stores the text from the build given, and commit the JSON with the version bump.
+   they spread) matches `known-queries.json`. `TheaterPortalPreload` (31.x) is tracked when the build has it
+   (`OPTIONAL_QUERIES`). Changes are listed as `-old +new` words. After reviewing them, accept with `--update`, which
+   stores the text from the build given (and refuses if the build is missing a tracked query); commit the JSON with the
+   version bump.
 6. **Built dylib.** In a patched IPA (`Freemote.dylib`) or with `--dylib` (a `.dylib` or `.deb`): the dylib's build
    commit (the `+<hash>` in `FREEMOTE_VERSION`, shown in Settings) has the same `src/` and `Makefile` as this checkout,
    uncommitted changes and new files included. The `Makefile` stamps a build from uncommitted sources `+<hash>-dirty`,
@@ -53,8 +59,8 @@ Other scripts:
   `HBC_DISASSEMBLER`); each bundle takes about 5 minutes and is cached in the temp folder. `.hasm` files are taken
   as they are.
 - `fields.py <app> <image> <part of a type name | field1,field2,...> [min matches]`: Swift stored-property types,
-  e.g. `fields.py tv.twitch.ipa TwitchKit MessageID`. `...Sg` is Optional, `_p` an existential, `Sb` a Bool; `<Name>`
-  is a type reference.
+  e.g. `fields.py tv.twitch.ipa TwitchKit MessageID`. A comma searches fields instead (one field: `senderIdentity,`).
+  `...Sg` is Optional, `_p` an existential, `Sb` a Bool; `<Module.Type>` is a type reference.
 - `objcdump.py <app> <out.json> [image]` (or `<Mach-O> <out.json>`): dumps ObjC classes, ivars and methods (Swift
   classes included) to JSON, for diffing two versions. Only `@objc`-visible methods appear.
 

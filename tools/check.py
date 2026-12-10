@@ -7,8 +7,7 @@ Audits (exit 1 if any fails):
   1. Hook targets: every class and method hooked in src/ (%hook blocks, with their %init class), every
      objc_getClass/NSClassFromString class, and the members listed in MEMBERS exist in the app (superclasses
      followed; methods inherited from UIKit only if listed in INHERITED). Kotlin/Native adds KMPMC* methods in
-     +initialize, so those are found on KMPMCKotlinSelectorsHolder, which lists every exported selector: that confirms
-     the selector still exists, not that its class still has it.
+     +initialize, so those are read from its per-class export tables.
   2. Swift layouts: the stored properties Freemote reads by layout have the expected types, order and spacing.
   3. Emote size vtable: Tweak.x's imageSizeVTableEntries checks, run statically (tools/vtable.py).
   4. Strings: the GQL operations, persisted query hashes and React Native names Freemote matches, and the React
@@ -75,17 +74,17 @@ LEGACY = {
 # superclasses. Class references (optional or not) are read with object_getIvar (swiftIvar); the rest as raw memory.
 FIELDS = [
     ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'useDefaultBackgroundColor', 'Sb'),
-    ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'customImageView', '<TwitchImageView>'),
+    ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'customImageView', '<TwitchCoreUI.TwitchImageView>'),
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_titleTextView', 'So10UITextViewCSg'),
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_subtitleLabel', 'So7UILabelCSg'),
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_labelsStackView', 'So11UIStackViewCSg'),
     ('_TtC6Twitch13MessageString', 'emoteLocationsMap', 'SDySi<9TwitchKit19TWMessageEmoteTokenC>G'),
     ('_TtC6Twitch17ChatMessageString', 'chatMessage', '<9TwitchKit13TWChatMessageC>'),
-    ('_TtC6Twitch26MessageStringLayoutManager', 'messageString', '<MessageString>Sg'),
-    ('_TtC6Twitch18MessageStringLayer', 'messageString', '<MessageString>Sg'),
+    ('_TtC6Twitch26MessageStringLayoutManager', 'messageString', '<Twitch.MessageString>Sg'),
+    ('_TtC6Twitch18MessageStringLayer', 'messageString', '<Twitch.MessageString>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'senderIdentity', '<10TwitchCore8IdentityV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'date', '<10Foundation4DateV>Sg'),
-    ('_TtC9TwitchKit13TWChatMessage', 'messageID', '<MessageID>Sg'),
+    ('_TtC9TwitchKit13TWChatMessage', 'messageID', '<TwitchKit.TWChatMessage.MessageID>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'color', 'So7UIColorCSg'),  # 8-byte aligned, after messageID's 24
 ]
 # Field order hasKnownChatMessageLayout relies on (consecutive), and value types decoded by hand
@@ -95,8 +94,8 @@ ORDER = ('_TtC9TwitchKit13TWChatMessage', ['senderIdentity', 'badges', 'date', '
 IVAR_SIZES = {'senderIdentity': 56, 'messageID': 17}
 GAPS = [('senderIdentity', 'badges', 56), ('date', 'messageID', 16), ('messageID', 'color', 24)]
 LAYOUTS = [  # (image, type name, all its fields, as 'name : type'); hasKnownChatMessageLayout relies on their sizes
-    ('TwitchKit', '<MessageID>', ['live : SS', 'whisper : SS']),
-    ('TwitchCore', '<Identity>', ['id : <s6UInt32V>', 'name : SS', 'rawDisplayName : SSSg', 'displayName : SS']),
+    ('TwitchKit', '<TwitchKit.TWChatMessage.MessageID>', ['live : SS', 'whisper : SS']),
+    ('TwitchCore', '<TwitchCore.Identity>', ['id : <s6UInt32V>', 'name : SS', 'rawDisplayName : SSSg', 'displayName : SS']),
 ]
 STRINGS = {
     'Twitch': [b'Twitch Global Emote'],
@@ -105,7 +104,7 @@ STRINGS = {
     'main.jsbundle': [b'Twitch Global Emote', b'EmotePart', b'makeEmoteURL', b'ChatMessageRow', b'toHistoryLines',
         b'useChatHistoryLines', b'LibraryTmiClient', b'onModeration', b'prependHistory', b'historyLoaded',
         b'historyMessageCount', b'pausedWindow', b'createStore', b'cloneElement', b'nativeLoggingHook',
-        b'RN$registerCallableModule', b'irc-ws.chat.twitch.tv'],
+        b'RN$registerCallableModule', b'irc-ws.chat.twitch.tv', b'chat-emote-', b'chat-emote-wrapper-'],
 }
 EXPORTS = {'React': ['_RCTGetLogFunction', '_RCTSetLogFunction']}  # dlsym'd by Tweak.x
 # GQL documents Freemote rewrites, answers or sends, with the fragments they spread (added automatically)
@@ -114,6 +113,8 @@ QUERIES = {
         'query VideoCommentsByCursor', 'query ChannelPoints', 'mutation ClaimChannelPoints'],
     'main.jsbundle': ['query ChatHistory', 'query EmoteCard', 'query ChatEmoteSets'],
 }
+# Tracked only when the build has them: 31.x also loads chat history with the theater's preload query
+OPTIONAL_QUERIES = {'TwitchGraphQLAPI': ['query TheaterPortalPreload']}
 SYSTEM = re.compile(r'(__)?(NS|UI|CA)[A-Z]')
 # Hooked methods that a class only inherits from UIKit, which isn't in the checked images
 INHERITED = {'-didMoveToWindow'}
@@ -167,15 +168,37 @@ def parse_source():
     return resolved, lookups, ivars, unresolved
 
 
-def short_name(objc_name):
-    """_TtC6Twitch13MessageString -> MessageString (the name fieldmd uses): the last length-prefixed component."""
+def swift_name(objc_name):
+    """_TtC9TwitchKit13TWChatMessage -> TwitchKit.TWChatMessage (the name fields.py gives the type): the length-prefixed
+    components, joined."""
     m = re.match(r'_TtC+', objc_name)
     if not m: return objc_name
     rest, out = objc_name[m.end():], []
     while rest and rest[0].isdigit():
         n = re.match(r'\d+', rest).group()
         out.append(rest[len(n):len(n) + int(n)]); rest = rest[len(n) + int(n):]
-    return out[-1] if out else objc_name
+    return '.'.join(out) if out else objc_name
+
+
+def short_name(objc_name):
+    return swift_name(objc_name).split('.')[-1]
+
+
+def kotlin_methods(m):
+    """{class: [selectors]} from Kotlin/Native's export tables, which add a class's methods in +initialize (so they aren't
+    in its ObjC metadata): in __DATA,__data, a pointer to the class name, then to an array of {selector, types, imp}
+    (24 bytes each), then the count."""
+    out = {}
+    if ('__DATA', '__data') not in m.sects: return out
+    a, s = m.sects[('__DATA', '__data')]
+    for p in range(a, a + s - 16, 8):
+        name = m.cstr(m.ptr(p)) if isinstance(m.ptr(p), int) else None
+        if not name or not name.startswith('KMPMC'): continue
+        arr, n = m.ptr(p + 8), struct.unpack_from('<Q', m.d, m.off(p + 16))[0]
+        if not isinstance(arr, int) or not arr or not 0 < n < 5000: continue
+        sels = [m.cstr(m.ptr(arr + 24 * i)) for i in range(n)]
+        if None not in sels: out.setdefault(name, []).extend(sels)
+    return out
 
 
 def main():
@@ -210,8 +233,15 @@ def main():
         for c in cls:
             if c.get('name'): classes[c['name']] = c
         categories += cats
+        if image == 'KMPMobileChat':
+            try: kotlin = kotlin_methods(machos[image])
+            except (ValueError, IndexError, TypeError, struct.error) as e: sys.exit('ERROR: can\'t read %s\'s Kotlin method tables: %s' % (rel, e))
+            if not kotlin: fail('1. hook targets', 'no Kotlin/Native method tables in %s, so KMPMC* methods can\'t be checked' % rel)
+            for name, sels in kotlin.items():
+                if name in classes: classes[name]['methods'] = classes[name]['methods'] + sels
     # Methods from categories (Swift @objc extensions compile to these) count as the class's own
     for cat in categories:
+        if cat.get('error'): fail('1. hook targets', 'a category of %s couldn\'t be read: %s' % (cat.get('class') or '?', cat['error']))
         name = (cat.get('class') or '').replace('_OBJC_CLASS_$_', '')
         if name.startswith('_$s') and name.endswith('CN'): name = '_TtC' + name[3:-2]
         if name in classes:
@@ -219,6 +249,7 @@ def main():
             classes[name]['classMethods'] = classes[name]['classMethods'] + cat['classMethods']
     if 'Twitch' not in machos: sys.exit('ERROR: no main binary')
     bundle = app.read('main.jsbundle')
+    if len(bundle) < 12: sys.exit('ERROR: main.jsbundle is damaged in the app (%d bytes)' % len(bundle))
     print('Twitch %s, minimum iOS %s, Hermes bytecode v%d, %d classes' % (
         app.version(), app.plist().get('MinimumOSVersion'), struct.unpack_from('<I', bundle, 8)[0], len(classes)))
 
@@ -240,8 +271,9 @@ def main():
         return s.replace('_OBJC_CLASS_$_', '')
 
     def chain(cls):
-        while cls in classes:
-            yield cls
+        seen = set()
+        while cls in classes and cls not in seen:  # a damaged superclass pointer can loop
+            seen.add(cls); yield cls
             cls = superclass(cls)
 
     def lookup(cls, member):
@@ -250,8 +282,6 @@ def main():
         for c in chain(cls):
             if member[1:] in classes[c][key]: return None
             last = superclass(c)
-        if cls.startswith('KMPMC') and key == 'methods' and member[1:] in classes.get(HOLDER, {}).get('methods', []):
-            return None
         return 'not found (superclass chain ends at %s)' % (last or 'root')
 
     n_checked = 0
@@ -285,10 +315,10 @@ def main():
         except (ValueError, IndexError, TypeError, struct.error) as e:  # TypeError: an address outside the file
             fail('2. swift layouts', 'can\'t read %s\'s field metadata: %s' % (image, e))
     for cls, field, want in FIELDS:
-        got = sorted({t for c in chain(cls) for _, fields in types.get('<%s>' % short_name(c), []) for n, t in fields if n == field})
+        got = sorted({t for c in chain(cls) for _, fields in types.get('<%s>' % swift_name(c), []) for n, t in fields if n == field})
         check(got == [want], '2. swift layouts', '%s.%s : %s%s' % (short_name(cls), field, want, '' if got == [want] else ' (found %s)' % (got or 'nothing')))
     cls, order = ORDER
-    seqs = [[n for n, _ in fields] for _, fields in types.get('<%s>' % short_name(cls), [])]
+    seqs = [[n for n, _ in fields] for _, fields in types.get('<%s>' % swift_name(cls), [])]
     check(any(s[i:i + len(order)] == order for s in seqs for i in range(len(s))), '2. swift layouts',
           '%s fields in order %s (found %s)' % (short_name(cls), ', '.join(order), seqs))
     layout = classes.get(cls, {}).get('ivarLayout', {})
@@ -326,28 +356,35 @@ def main():
             check(s in data[where], '4. strings', '%s in %s' % (s.decode(), where))
 
     # 5. Changed queries
-    current = {}
-    for where, wanted in QUERIES.items():
+    current, missing = {}, []
+    # Strings and comments can't spread, so they're removed first; a spread is then ... and a name ('... on Type' is an
+    # inline fragment)
+    code = re.compile(r'"""[\s\S]*?(?<!\\)"""|"(?:\\.|[^"\\\r\n])*"|#[^\r\n]*')
+    spread = re.compile(r'\.\.\.[\s,]*([A-Za-z_]\w*)')
+    for where in QUERIES:
         found = gql_docs(data[where])
-        todo, seen = list(wanted), set()
+        todo = [(k, None) for k in QUERIES[where]] + [(k, None) for k in OPTIONAL_QUERIES.get(where, []) if k in found]
+        seen = set()
         while todo:
-            key = todo.pop()
+            key, parent = todo.pop()
             if key in seen: continue
             seen.add(key)
             if key not in found:
-                fail('5. changed queries', '%s is missing from %s' % (key, where)); continue
+                missing.append('%s is missing from %s%s' % (key, where, ' (spread by %s)' % parent if parent else ''))
+                fail('5. changed queries', missing[-1])
+                continue
             texts = sorted(t.decode('utf-8', 'replace') for t in found[key])
             current['%s: %s' % (where, key)] = texts
-            for t in texts:
-                # ... then GraphQL ignored tokens (whitespace, commas, comments) and the name; '... on Type' is inline
-                todo += ['fragment ' + f for f in re.findall(r'\.\.\.(?:[\s,]|#[^\n]*(?![^\n]))*([A-Za-z_]\w*)', t)
-                         if f != 'on']
+            todo += [('fragment ' + f, key) for t in texts for f in spread.findall(code.sub('', t)) if f != 'on']
     prints_path = os.path.join(TOOLS, 'known-queries.json')
     try:
         with io.open(prints_path, encoding='utf-8') as f: stored = json.load(f)
     except FileNotFoundError: stored = {}
+    except ValueError as e: sys.exit('ERROR: tools/known-queries.json isn\'t valid JSON (a merge conflict?): %s' % e)
+    if args.update and missing:
+        sys.exit('ERROR: not updating tools/known-queries.json, since this build is missing what it tracks: ' + '; '.join(missing))
     if args.update:
-        stored = dict(current)
+        stored.update(current)  # queries this build doesn't have (31.x's TheaterPortalPreload) keep their text
         with io.open(prints_path, 'w', encoding='utf-8', newline='\n') as f:
             json.dump(stored, f, indent=1, sort_keys=True, ensure_ascii=False); f.write('\n')
         print('Wrote %d queries to tools/known-queries.json' % len(stored))

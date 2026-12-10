@@ -59,6 +59,21 @@
  "TwitchGraphQLAPI: fragment MentionFragment": [
   "fragment MentionFragment on User { id login displayName __typename }"
  ],
+ "TwitchGraphQLAPI: fragment TheaterPortalPreloadChatHistoryParentMessage": [
+  "fragment TheaterPortalPreloadChatHistoryParentMessage on Message { __typename id content { __typename text } deletedAt sender { __typename id login displayName } }"
+ ],
+ "TwitchGraphQLAPI: fragment TheaterPortalPreloadChatHistoryThreadParentMessage": [
+  "fragment TheaterPortalPreloadChatHistoryThreadParentMessage on Message { __typename id deletedAt sender { __typename id login displayName } }"
+ ],
+ "TwitchGraphQLAPI: fragment TheaterPortalPreloadHistoricalMessage": [
+  "fragment TheaterPortalPreloadHistoricalMessage on Message { __typename id deletedAt sentAt content { __typename ...TheaterPortalPreloadMessageContent } parentMessage { __typename ...TheaterPortalPreloadChatHistoryParentMessage } threadParentMessage { __typename ...TheaterPortalPreloadChatHistoryThreadParentMessage } sender { __typename id login displayName } senderBadges(channelID: $channelID) { __typename setID version id } senderChatColor sourceChannel { __typename id } sourceSenderBadges { __typename setID version id } }"
+ ],
+ "TwitchGraphQLAPI: fragment TheaterPortalPreloadMessageContent": [
+  "fragment TheaterPortalPreloadMessageContent on MessageContent { __typename text messageFragments: fragments { __typename ...TheaterPortalPreloadMessageParticle } }"
+ ],
+ "TwitchGraphQLAPI: fragment TheaterPortalPreloadMessageParticle": [
+  "fragment TheaterPortalPreloadMessageParticle on MessageFragment { __typename text content { __typename ... on CheermoteToken { bitsAmount prefix tier } ... on Emote { emoteID: id setID token } ... on User { id login displayName } } }"
+ ],
  "TwitchGraphQLAPI: fragment UserRolesFragment": [
   "fragment UserRolesFragment on UserRoles { __typename isAffiliate isPartner isStaff isParticipatingDJ @include(if: $includeIsParticipatingDJ) isPreAffiliate isMonetized }"
  ],
@@ -79,6 +94,9 @@
  ],
  "TwitchGraphQLAPI: query EmoteCard": [
   "query EmoteCard($emoteID: ID!) { emote(id: $emoteID) { __typename id token setID type owner { __typename channel { __typename localEmoteSets { __typename emotes { __typename ...EmoteFragment type } } } ...EmoteOwnerFragment subscriptionProducts { __typename id tier state emoteModifiers { __typename name } emotes { __typename ...EmoteFragment } } } subscriptionProduct { __typename id tier state emotes { __typename ...EmoteFragment } owner { __typename ...EmoteOwnerFragment } } bitsBadgeTierSummary { __typename threshold self { __typename isUnlocked numberOfBitsUntilUnlock } } } }"
+ ],
+ "TwitchGraphQLAPI: query TheaterPortalPreload": [
+  "query TheaterPortalPreload($channelLogin: String!, $channelID: ID!, $params: PlaybackAccessTokenParams!) { streamPlaybackAccessToken(channelName: $channelLogin, params: $params) { __typename value signature authorization { __typename isForbidden forbiddenReasonCode } } user(login: $channelLogin) { __typename id login displayName profileImageURL(width: 50) roles { __typename isPartner isParticipatingDJ } broadcastSettings { __typename id title game { __typename id displayName } } stream { __typename id createdAt height width viewersCount collaborationViewersCount isDualFormat previewImageURLPortrait: previewImageURL(height: 160, width: 90) previewImageURLLandscape: previewImageURL(height: 180, width: 320) game { __typename id displayName } freeformTags { __typename id name } } self { __typename follower { __typename notificationSettings { __typename id isEnabled followsSettingState } } subscriptionBenefit { __typename id } } } channel(name: $channelLogin) { __typename id recentChatMessages { __typename ...TheaterPortalPreloadHistoricalMessage } } }"
  ],
  "TwitchGraphQLAPI: query VideoCommentsByContentOffset": [
   "query VideoCommentsByContentOffset($videoID: ID!, $contentOffsetSeconds: Int, $includeIsParticipatingDJ: Boolean = false) { video(id: $videoID) { __typename comments(contentOffsetSeconds: $contentOffsetSeconds) { __typename ...VideoCommentsFragment } } }"

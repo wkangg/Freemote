@@ -16,7 +16,7 @@ class TwitchApp:
             self.names = {n[len(self.root):] for n in self.zip.namelist() if n.startswith(self.root)}
         else:
             if not path.endswith('.app'):
-                found = glob.glob(os.path.join(path, 'Payload', '*.app')) or glob.glob(os.path.join(path, '*.app'))
+                found = glob.glob(os.path.join(glob.escape(path), 'Payload', '*.app')) or glob.glob(os.path.join(glob.escape(path), '*.app'))
                 if len(found) != 1: raise SystemExit('%s: not an .ipa, a .app folder, Payload/ or a folder holding it' % path)
                 path = found[0]
             if not os.path.isdir(path): raise SystemExit('%s: not found' % path)
@@ -42,7 +42,7 @@ class TwitchApp:
         if self.zip:
             return sorted({n.split('/')[1][:-len('.framework')] for n in self.names
                            if n.startswith('Frameworks/') and n.split('/')[1].endswith('.framework')})
-        return sorted(os.path.basename(p)[:-len('.framework')] for p in glob.glob(os.path.join(self.root, 'Frameworks', '*.framework')))
+        return sorted(os.path.basename(p)[:-len('.framework')] for p in glob.glob(os.path.join(glob.escape(self.root), 'Frameworks', '*.framework')))
 
     def binary_path(self, image):
         """'Twitch' is the main binary; anything else is a framework. A name ending in '_' matches the first framework
@@ -68,4 +68,4 @@ class TwitchApp:
 def is_app(path):
     path = path.rstrip('/\\') or path
     return path.endswith(('.app', '.ipa')) or (os.path.isdir(path) and bool(
-        glob.glob(os.path.join(path, 'Payload', '*.app')) or glob.glob(os.path.join(path, '*.app'))))
+        glob.glob(os.path.join(glob.escape(path), 'Payload', '*.app')) or glob.glob(os.path.join(glob.escape(path), '*.app'))))

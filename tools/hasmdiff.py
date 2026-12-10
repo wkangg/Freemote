@@ -8,7 +8,10 @@
 import difflib, hashlib, itertools, os, re, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-HDR = re.compile(r'^=> \[Function #(\d+) "([^"]*)" of (\d+) bytes\]')
+# hermes-dec's function headers: plain, async and generator functions; a name can hold quotes
+HDR = re.compile(r'^=> \[(?:Async |Generator )?[Ff]unction #(\d+) "(.*)" of (\d+) bytes\]')
+# A string operand's comment, which hermes-dec writes with Python's repr (single or double quotes)
+STRING = re.compile(r"""# String: ('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*") \(""")
 
 
 def hasm(path):
@@ -28,16 +31,17 @@ def hasm(path):
     if not tool: raise SystemExit('hbc-disassembler not found: pip install hermes-dec, or set HBC_DISASSEMBLER')
     if os.path.exists(tool): tool = os.path.abspath(tool)
     # Per-run names, so concurrent runs on the same bundle don't share files; the finished output is renamed in place
-    fd, src = tempfile.mkstemp(suffix='.jsbundle', dir=cache)
-    with os.fdopen(fd, 'wb') as f: f.write(bundle)
-    fd, part = tempfile.mkstemp(suffix='.hasm.part', dir=cache)
-    os.close(fd)
-    print('Disassembling %s (about 5 minutes) into %s' % (path, out), file=sys.stderr)
+    made = []
     try:
+        fd, src = tempfile.mkstemp(suffix='.jsbundle', dir=cache); made.append(src)
+        with os.fdopen(fd, 'wb') as f: f.write(bundle)
+        fd, part = tempfile.mkstemp(suffix='.hasm.part', dir=cache); made.append(part)
+        os.close(fd)
+        print('Disassembling %s (about 5 minutes) into %s' % (path, out), file=sys.stderr)
         subprocess.run([tool, src, part], check=True, stdout=subprocess.DEVNULL)
         os.replace(part, out)
     finally:
-        for f in (src, part):
+        for f in made:
             if os.path.exists(f): os.remove(f)
     return out
 
@@ -47,8 +51,9 @@ def load(path):
     cur = None
     with open(path, encoding='utf-8', errors='replace') as f:
         for line in f:
-            if line.startswith('=> [Function'):
+            if line.startswith('=> ['):
                 m = HDR.match(line)
+                if not m: cur = None; continue  # not a function header: its lines aren't attributed to the one before
                 cur = int(m.group(1)); funcs[cur] = []
                 names.setdefault(m.group(2), []).append(cur)
             elif cur is not None and line.startswith('==> '):
@@ -57,8 +62,8 @@ def load(path):
 
 
 def norm(line, loose):
-    fid = re.search(r'function_id: (\d+)', line)
-    s = re.search(r"# String: '(.*)' \(", line)
+    fid = re.search(r'function_id: (\d+)', re.split(r'\s+# ', line, 1)[0])  # an operand, not text in a string comment
+    s = STRING.search(line)
     op = re.sub(r'(Short|Long)>', '>', line.split(':', 1)[0])
     if loose:
         out = op + (' ' + s.group(1) if s else '')
@@ -97,8 +102,13 @@ if __name__ == '__main__':
         print('%-28s old %d new %d  strict %s  loose %s' % (name, len(a), len(b), 'same' if res[0] else 'DIFF', 'same' if res[1] else 'DIFF'))
     if len(sys.argv) > 4:
         for name in wanted:
-            # A function only in one version is compared against an empty body, so it shows as added or removed
-            for fa, fb in itertools.zip_longest(old[1].get(name, []), new[1].get(name, [])):
+            # Equal bodies are paired off first, so a reordering doesn't show as changes. What's left is paired in order; a
+            # function only in one version is compared against an empty body, so it shows as added or removed.
+            fas, fbs = list(old[1].get(name, [])), list(new[1].get(name, []))
+            for fa in list(fas):
+                same = next((fb for fb in fbs if body(old[0], fa, True) == body(new[0], fb, True)), None)
+                if same is not None: fas.remove(fa); fbs.remove(same)
+            for fa, fb in itertools.zip_longest(fas, fbs):
                 diff = list(difflib.unified_diff(body(old[0], fa, True) if fa is not None else [],
                                                  body(new[0], fb, True) if fb is not None else [], lineterm='', n=2))
                 if diff:
