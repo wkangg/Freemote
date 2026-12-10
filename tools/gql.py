@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Whitespace, a comma (insignificant in GraphQL) or a whole # comment (the lookahead stops a comment from matching
 # part of itself, which backtracks exponentially on a run of #)
-IGNORED = rb'(?:[\s,]|#[^\r\n]*(?![^\r\n]))'
+IGNORED = rb'(?:[\s,]|\xef\xbb\xbf|#[^\r\n]*(?![^\r\n]))'  # \xef\xbb\xbf: a UTF-8 BOM
 # The name is followed by ( { or a directive, or "on" (fragments). It can't end early, so prose like "a query,
 # mutation" isn't read as a query named "mutati" before "on".
 OPERATION = re.compile(rb'(?<![A-Za-z0-9_])(query|mutation|subscription|fragment)' + IGNORED + rb'+([A-Za-z_][A-Za-z0-9_]*)'

@@ -367,8 +367,8 @@ def main():
     current, missing = {}, []
     # Strings and comments can't spread, so they're removed first; a spread is then ... and a name ('... on Type' is an
     # inline fragment)
-    code = re.compile(r'"""[\s\S]*?(?<!\\)"""|"(?:\\.|[^"\\\r\n])*"|#[^\r\n]*')
-    spread = re.compile(r'\.\.\.[\s,]*([A-Za-z_]\w*)')
+    code = re.compile(r'"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\\r\n])*"|#[^\r\n]*')
+    spread = re.compile(r'\.\.\.[\s,\ufeff]*([A-Za-z_]\w*)')
     for where in QUERIES:
         found = gql_docs(data[where])
         todo = [(k, None) for k in QUERIES[where]] + [(k, None) for k in OPTIONAL_QUERIES.get(where, []) if k in found]

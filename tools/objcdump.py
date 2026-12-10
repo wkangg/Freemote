@@ -208,6 +208,8 @@ class MachO:
                         cat['category'] = self.cstr(self.ptr(c))
                         cl = self.ptr(c + 8)
                         cat['class'] = cl[1] if isinstance(cl, tuple) else (self.ro(cl) or {}).get('name')
+                        if not cat['class'] and cl:  # a null class (weak-linked, missing) is skipped by the runtime too
+                            raise ValueError('its class at %s can\'t be resolved' % (hex(cl) if isinstance(cl, int) else cl))
                         cat['methods'] = self.methods(self.ptr(c + 16))
                         cat['classMethods'] = self.methods(self.ptr(c + 24))
                     except Exception as e:  # kept with what was read, so the dump and check.py show it
