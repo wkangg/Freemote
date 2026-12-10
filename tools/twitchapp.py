@@ -1,5 +1,5 @@
 # Reads files from a Twitch build: an unzipped Payload/Twitch.app (or the folder holding Payload), or the .ipa itself.
-import glob, os, plistlib, zipfile, zlib
+import glob, lzma, os, plistlib, zipfile, zlib
 
 
 class TwitchApp:
@@ -30,7 +30,9 @@ class TwitchApp:
         try:
             if self.zip: return self.zip.read(self.root + rel)
             with open(os.path.join(self.root, rel), 'rb') as f: return f.read()
-        except (KeyError, OSError, zipfile.BadZipFile, zlib.error):
+        # NotImplementedError: an unsupported compression method; RuntimeError: an encrypted member
+        except (KeyError, OSError, EOFError, NotImplementedError, RuntimeError, zipfile.BadZipFile, zlib.error,
+                lzma.LZMAError):
             raise SystemExit('%s: %s is missing or damaged in the app (did Twitch move it?)' % (self.path, rel))
 
     def list(self):

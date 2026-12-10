@@ -14,6 +14,7 @@ IGNORED = rb'(?:[\s,]|\xef\xbb\xbf|#[^\r\n]*(?![^\r\n]))'  # \xef\xbb\xbf: a UTF
 OPERATION = re.compile(rb'(?<![A-Za-z0-9_])(query|mutation|subscription|fragment)' + IGNORED + rb'+([A-Za-z_][A-Za-z0-9_]*)'
                        rb'(?![A-Za-z0-9_])(?=' + IGNORED + rb'*[({@]|' + IGNORED + rb'+on' + IGNORED + rb')')
 # A directive or a fragment's "on Type"
+SKIP = re.compile(IGNORED + rb'*')
 HEADER = re.compile(IGNORED + rb'*(?:@[A-Za-z_]\w*|on' + IGNORED + rb'+[A-Za-z_]\w*)')
 
 
@@ -50,10 +51,7 @@ def docs(data):
     for m in OPERATION.finditer(data):
         i = m.end()
         while True:  # skip the variable list, directives (with their arguments) and "on Type"
-            while i < len(data) and data[i] in b' \t\r\n,#':  # whitespace, commas and # comments
-                if data[i] == 35:
-                    while i < len(data) and data[i] not in b'\r\n': i += 1
-                else: i += 1
+            i = SKIP.match(data, i).end()  # whitespace, commas, a BOM and # comments
             if i < len(data) and data[i] == 40:  # ( ... ), whose defaults can hold { } and strings
                 i = matching(data, i, 40, 41)
                 if i < 0: break
