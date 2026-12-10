@@ -10,8 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # part of itself, which backtracks exponentially on a run of #)
 IGNORED = rb'(?:[\s,]|\xef\xbb\xbf|#[^\r\n]*(?![^\r\n]))'  # \xef\xbb\xbf: a UTF-8 BOM
 # The name is followed by ( { or a directive, or "on" (fragments). It can't end early, so prose like "a query,
-# mutation" isn't read as a query named "mutati" before "on".
-OPERATION = re.compile(rb'(?<![A-Za-z0-9_])(query|mutation|subscription|fragment)' + IGNORED + rb'+([A-Za-z_][A-Za-z0-9_]*)'
+# mutation" isn't read as a query named "mutati" before "on". There's no boundary before the keyword: Hermes packs
+# strings with nothing between them, so a query can follow a string ending in a letter.
+OPERATION = re.compile(rb'(query|mutation|subscription|fragment)' + IGNORED + rb'+([A-Za-z_][A-Za-z0-9_]*)'
                        rb'(?![A-Za-z0-9_])(?=' + IGNORED + rb'*[({@]|' + IGNORED + rb'+on' + IGNORED + rb')')
 # A directive or a fragment's "on Type"
 SKIP = re.compile(IGNORED + rb'*')

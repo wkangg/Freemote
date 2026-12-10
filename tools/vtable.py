@@ -57,6 +57,8 @@ def check(m):
             ml = m.ptr((m.ptr(c + 32) & ~7) + 32)
             if isinstance(ml, int) and ml:
                 o = m.off(ml); ef, n = u32(d, o), u32(d, o + 4)
+                if not ef & 0x80000000 and (ef & 0xFFFC < 24 or n > 0x10000):
+                    raise ValueError('damaged method list at %#x (entry size %d, %d entries)' % (ml, ef & 0xFFFC, n))
                 for i in range(n):
                     if ef & 0x80000000:  # relative: 12-byte entries
                         e = ml + 8 + i * 12
@@ -72,6 +74,7 @@ def check(m):
     def thunk_entry(c, sel):
         """swiftMethodEntry: the vtable entry (counted from the class's first member) of the first of sel's thunk's calls
         (up to ret) that's one of c's members (from metadata + 80); None if it has no such thunk or call."""
+        if not m.ptr(c + 32) & 2: return None  # not a Swift class: swiftMethodEntry gives up too
         imp = imp_of(c, sel)
         if not imp: return None
         o = m.off(c)

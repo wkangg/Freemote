@@ -75,17 +75,23 @@ def norm(line, loose):
     return out, int(fid.group(1)) if fid else None
 
 
-def body(funcs, fid, loose, seen=None):
-    """fid's normalized lines with every closure it creates inlined, at any depth (seen holds the active stack and stops recursion)."""
+INLINE_LIMIT = 200000  # lines; a closure made twice per level would otherwise double the output at every level
+
+
+def body(funcs, fid, loose, seen=None, left=None):
+    """fid's normalized lines with every closure it creates inlined, at any depth (seen holds the active stack and stops
+    recursion). Past INLINE_LIMIT lines in all, closures are no longer inlined."""
     seen = seen if seen is not None else set()
+    left = left if left is not None else [INLINE_LIMIT]
     if fid in seen: return ['<rec>']
     seen.add(fid)
     out = []
     for line in funcs.get(fid, []):
         n, child = norm(line, loose)
-        out.append(n)
+        out.append(n); left[0] -= 1
         if child is not None:
-            out.append('{'); out += body(funcs, child, loose, seen); out.append('}')
+            if left[0] <= 0: out.append('{<not inlined: over %d lines>}' % INLINE_LIMIT)
+            else: out.append('{'); out += body(funcs, child, loose, seen, left); out.append('}')
     seen.discard(fid)  # only the active stack counts, so a closure made twice isn't marked <rec>
     return out
 

@@ -233,6 +233,7 @@ def main():
             sys.exit('ERROR: can\'t read %s: %s' % (rel, e or type(e).__name__))
         for c in cls:
             if c.get('name'): classes[c['name']] = c
+            elif c.get('error'): fail('1. hook targets', 'a class in %s couldn\'t be read: %s' % (rel, c['error']))
         categories += cats
         if image == 'KMPMobileChat':
             try: kotlin = kotlin_methods(machos[image])
