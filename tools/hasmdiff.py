@@ -5,7 +5,7 @@
 # minutes per bundle; the result is cached in the temp folder by the bundle's hash.
 # "strict" keeps operands (almost always differs: register and cache indices). "loose" is opcode names (Short/Long folded)
 # and strings; it doesn't see object literal keys. Give a line count to print the loose diffs.
-import difflib, hashlib, os, re, shutil, subprocess, sys, tempfile
+import difflib, hashlib, itertools, os, re, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 HDR = re.compile(r'^=> \[Function #(\d+) "([^"]*)" of (\d+) bytes\]')
@@ -97,7 +97,9 @@ if __name__ == '__main__':
         print('%-28s old %d new %d  strict %s  loose %s' % (name, len(a), len(b), 'same' if res[0] else 'DIFF', 'same' if res[1] else 'DIFF'))
     if len(sys.argv) > 4:
         for name in wanted:
-            for fa, fb in zip(old[1].get(name, []), new[1].get(name, [])):
-                diff = list(difflib.unified_diff(body(old[0], fa, True), body(new[0], fb, True), lineterm='', n=2))
+            # A function only in one version is compared against an empty body, so it shows as added or removed
+            for fa, fb in itertools.zip_longest(old[1].get(name, []), new[1].get(name, [])):
+                diff = list(difflib.unified_diff(body(old[0], fa, True) if fa is not None else [],
+                                                 body(new[0], fb, True) if fb is not None else [], lineterm='', n=2))
                 if diff:
                     print('=====', name, fa, fb); print('\n'.join(diff[:int(sys.argv[4])]))
