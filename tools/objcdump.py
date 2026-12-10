@@ -196,7 +196,11 @@ class MachO:
             if key in self.sects:
                 a, s = self.sects[key]
                 for i in range(s // 8):
-                    c = self.ptr(a + i * 8)
+                    try: c = self.ptr(a + i * 8)
+                    except Exception as e:  # a truncated list: reported like a damaged class
+                        out.append({'name': None, 'error': 'class list entry at %#x: %s' % (a + i * 8, e or type(e).__name__),
+                                    'super': None, 'ivars': [], 'methods': [], 'classMethods': []})
+                        continue
                     if isinstance(c, int):
                         try: out.append(self.cls(c))
                         except Exception as e:  # read only the name: ro() would hit the same damaged list again
