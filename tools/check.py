@@ -345,9 +345,10 @@ def main():
 
     # 4. Strings
     gql = app.binary('TwitchGraphQLAPI')
-    try: encrypted = MachO(gql).cryptid
+    try: gql = MachO(gql)
     except Exception as e: sys.exit('ERROR: TwitchGraphQLAPI isn\'t a readable Mach-O: %s' % (e or type(e).__name__))
-    if encrypted: sys.exit('ERROR: TwitchGraphQLAPI is encrypted (cryptid %d); use a decrypted IPA' % encrypted)
+    if gql.cryptid: sys.exit('ERROR: TwitchGraphQLAPI is encrypted (cryptid %d); use a decrypted IPA' % gql.cryptid)
+    gql = gql.d  # the arm64 slice only, like the other images
     data = {'Twitch': machos['Twitch'].d, 'TwitchGraphQLAPI': gql, 'main.jsbundle': bundle}
     def exported(image, symbol):
         try: return image in machos and machos[image].exports(symbol)

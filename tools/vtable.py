@@ -109,7 +109,7 @@ def check(m):
     vt, cov = t[0], ct[1]
     off, size = u32(d, m.off(vt)), u32(d, m.off(vt) + 4)
     expect((off, size) == (VTABLE_OFFSET, VTABLE_SIZE), 'vtable at word %d with %d entries (expected %d, %d)' % (off, size, VTABLE_OFFSET, VTABLE_SIZE))
-    if not ok: return ok, out
+    if size > 512: return ok, out  # damaged; a real shape change still gets its entries listed below to diff
     kinds = []
     for i in range(size):
         md = vt + 8 + i * 8
@@ -119,6 +119,7 @@ def check(m):
         mark = '  <= sizeOfImageAttachment(at:)' if i == IMAGE_SIZE_INDEX else '  <= font' if i == FONT_INDEX else ''
         out.append('       %2d flags %#06x impl %s%s%s' % (i, fl, hex(impl) if impl else '-', ' (in slot)' if impl and slot == impl else '', mark))
     out.append('     entry kinds: ' + ' '.join(kinds))
+    if not ok: return ok, out  # the indexes below would test the wrong methods
     for c, name in ((ms, 'MessageString'), (cms, 'ChatMessageString')):
         o = m.off(c)
         expect((off + IMAGE_SIZE_INDEX + 1) * 8 <= u32(d, o + 56) - u32(d, o + 60), 'entry %d is inside %s\'s metadata' % (IMAGE_SIZE_INDEX, name))

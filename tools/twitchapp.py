@@ -8,7 +8,8 @@ class TwitchApp:
         self.path = path
         self.zip = None
         if os.path.isfile(path) and zipfile.is_zipfile(path):
-            self.zip = zipfile.ZipFile(path)
+            try: self.zip = zipfile.ZipFile(path)
+            except (zipfile.BadZipFile, OSError) as e: raise SystemExit('%s: the .ipa is damaged: %s' % (path, e))
             apps = {n.split('/')[1] for n in self.zip.namelist() if n.startswith('Payload/') and n.count('/') > 1}
             apps = [a for a in apps if a.endswith('.app')]
             if len(apps) != 1: raise SystemExit('%s: expected one Payload/*.app, found %s' % (path, apps or 'none'))

@@ -34,8 +34,11 @@ class MachO:
         self.imports = []
         self.cryptid = None
         self.export_trie = None  # (file offset, size)
+        end = 32 + u32(d, 20)  # sizeofcmds
+        if end > len(d): raise ValueError('load commands past the end of the file')
         for _ in range(ncmds):
             cmd, size = u32(d, o), u32(d, o + 4)
+            if size < 8 or o + size > end: raise ValueError('load command at %#x has a bad size (%d)' % (o, size))
             if cmd == 0x19:
                 name = d[o + 8:o + 24].rstrip(b'\0').decode()
                 vmaddr, vmsize, fileoff, filesize = struct.unpack_from('<QQQQ', d, o + 24)
