@@ -132,10 +132,20 @@ class MachO:
         if o is None: return None
         return self.d[o:self.d.index(b'\0', o)].decode('utf-8', 'replace')
 
+    def list_header(self, addr, es_min, es_mask=0xFFFFFFFF):
+        """(flags, count) of a method or ivar list, after checking its entries are all in the file."""
+        o = self.off(addr)
+        if o is None: raise ValueError('list at %#x isn\'t in the file' % addr)
+        ef, n = u32(self.d, o), u32(self.d, o + 4)
+        relative = es_min == 24 and ef & 0x80000000  # a relative method list: 12-byte entries of offsets
+        es = 12 if relative else ef & es_mask
+        if (not relative and es < es_min) or n > 0x10000 or n and self.off(addr + 8 + n * es - 1) is None:
+            raise ValueError('damaged list at %#x (entry size %d, %d entries)' % (addr, es, n))
+        return ef, n
+
     def methods(self, addr):
         if not isinstance(addr, int) or not addr: return []
-        o = self.off(addr)
-        ef, n = u32(self.d, o), u32(self.d, o + 4)
+        ef, n = self.list_header(addr, 24, 0xFFFC)
         out = []
         if ef & 0x80000000:
             for i in range(n):
@@ -153,16 +163,15 @@ class MachO:
 
     def ivars(self, addr):
         if not isinstance(addr, int) or not addr: return []
-        o = self.off(addr)
-        es, n = u32(self.d, o), u32(self.d, o + 4)
+        es, n = self.list_header(addr, 32)
         return [self.cstr(self.ptr(addr + 8 + i * es + 8)) for i in range(n)]
 
     def ivar_layout(self, addr):
         """{name: [offset, size]} from the ivar list. The offset is None when the runtime computes it (its variable is
         zero-filled, e.g. after a resilient type such as Foundation's Date), and so is a size of 0."""
         if not isinstance(addr, int) or not addr: return {}
-        o = self.off(addr)
-        es, n, out = u32(self.d, o), u32(self.d, o + 4), {}
+        es, n = self.list_header(addr, 32)
+        out = {}
         for i in range(n):
             e = addr + 8 + i * es
             var, eo = self.ptr(e), self.off(e)
@@ -199,6 +208,10 @@ class MachO:
                     try: c = self.ptr(a + i * 8)
                     except Exception as e:  # a truncated list: reported like a damaged class
                         out.append({'name': None, 'error': 'class list entry at %#x: %s' % (a + i * 8, e or type(e).__name__),
+                                    'super': None, 'ivars': [], 'methods': [], 'classMethods': []})
+                        continue
+                    if not isinstance(c, int) or self.off(c) is None:
+                        out.append({'name': None, 'error': 'class list entry at %#x points outside the file' % (a + i * 8),
                                     'super': None, 'ivars': [], 'methods': [], 'classMethods': []})
                         continue
                     if isinstance(c, int):

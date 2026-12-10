@@ -30,9 +30,10 @@ class TwitchApp:
         try:
             if self.zip: return self.zip.read(self.root + rel)
             with open(os.path.join(self.root, rel), 'rb') as f: return f.read()
-        # NotImplementedError: an unsupported compression method; RuntimeError: an encrypted member
-        except (KeyError, OSError, EOFError, NotImplementedError, RuntimeError, zipfile.BadZipFile, zlib.error,
-                lzma.LZMAError):
+        # NotImplementedError: an unsupported compression method; RuntimeError: an encrypted member; ValueError: a
+        # member name that isn't valid UTF-8
+        except (KeyError, OSError, EOFError, ValueError, NotImplementedError, RuntimeError, zipfile.BadZipFile,
+                zlib.error, lzma.LZMAError):
             raise SystemExit('%s: %s is missing or damaged in the app (did Twitch move it?)' % (self.path, rel))
 
     def list(self):

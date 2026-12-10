@@ -76,11 +76,14 @@ def norm(line, loose):
 
 
 INLINE_LIMIT = 200000  # lines; a closure made twice per level would otherwise double the output at every level
+DEPTH_LIMIT = 200  # nested closures; deeper would overflow Python's stack
+NOT_INLINED = '{<not inlined: '
 
 
-def body(funcs, fid, loose, seen=None, left=None):
-    """fid's normalized lines with every closure it creates inlined, at any depth (seen holds the active stack and stops
-    recursion). Past INLINE_LIMIT lines in all, closures are no longer inlined."""
+def body(funcs, fid, loose, seen=None, left=None, depth=0):
+    """fid's normalized lines with every closure it creates inlined (seen holds the active stack and stops recursion).
+    Past INLINE_LIMIT lines in all or DEPTH_LIMIT levels, closures are no longer inlined, so a comparison of such bodies
+    is incomplete."""
     seen = seen if seen is not None else set()
     left = left if left is not None else [INLINE_LIMIT]
     if fid in seen: return ['<rec>']
@@ -90,8 +93,9 @@ def body(funcs, fid, loose, seen=None, left=None):
         n, child = norm(line, loose)
         out.append(n); left[0] -= 1
         if child is not None:
-            if left[0] <= 0: out.append('{<not inlined: over %d lines>}' % INLINE_LIMIT)
-            else: out.append('{'); out += body(funcs, child, loose, seen, left); out.append('}')
+            if left[0] <= 0: out.append(NOT_INLINED + 'over %d lines>}' % INLINE_LIMIT)
+            elif depth >= DEPTH_LIMIT: out.append(NOT_INLINED + 'over %d deep>}' % DEPTH_LIMIT)
+            else: out.append('{'); out += body(funcs, child, loose, seen, left, depth + 1); out.append('}')
     seen.discard(fid)  # only the active stack counts, so a closure made twice isn't marked <rec>
     return out
 
@@ -105,8 +109,9 @@ if __name__ == '__main__':
         for loose in (False, True):
             sa = sorted('\n'.join(body(old[0], f, loose)) for f in a)
             sb = sorted('\n'.join(body(new[0], f, loose)) for f in b)
-            res.append(sa == sb)
-        print('%-28s old %d new %d  strict %s  loose %s' % (name, len(a), len(b), 'same' if res[0] else 'DIFF', 'same' if res[1] else 'DIFF'))
+            cut = any(NOT_INLINED in t for t in sa + sb)  # equal up to where inlining stopped, which proves nothing
+            res.append('DIFF' if sa != sb else 'truncated' if cut else 'same')
+        print('%-28s old %d new %d  strict %s  loose %s' % (name, len(a), len(b), res[0], res[1]))
     if len(sys.argv) > 4:
         for name in wanted:
             # Equal bodies are paired off first, so a reordering doesn't show as changes. What's left is paired in order; a
