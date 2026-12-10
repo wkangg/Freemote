@@ -339,7 +339,9 @@ def main():
             texts = sorted(t.decode('utf-8', 'replace') for t in found[key])
             current['%s: %s' % (where, key)] = texts
             for t in texts:
-                todo += ['fragment ' + f for f in re.findall(r'\.\.\.\s*([A-Za-z_]\w*)', t) if f != 'on']
+                # ... then GraphQL ignored tokens (whitespace, commas, comments) and the name; '... on Type' is inline
+                todo += ['fragment ' + f for f in re.findall(r'\.\.\.(?:[\s,]|#[^\n]*(?![^\n]))*([A-Za-z_]\w*)', t)
+                         if f != 'on']
     prints_path = os.path.join(TOOLS, 'known-queries.json')
     try:
         with io.open(prints_path, encoding='utf-8') as f: stored = json.load(f)

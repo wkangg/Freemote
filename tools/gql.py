@@ -9,9 +9,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # Whitespace, a comma (insignificant in GraphQL) or a whole # comment (the lookahead stops a comment from matching
 # part of itself, which backtracks exponentially on a run of #)
 IGNORED = rb'(?:[\s,]|#[^\n]*(?![^\n]))'
-# The name is followed by ( { or a directive, or "on" (fragments)
-OPERATION = re.compile(rb'(query|mutation|subscription|fragment)' + IGNORED + rb'+([A-Za-z_][A-Za-z0-9_]*)(?='
-                       + IGNORED + rb'*(?:[({@]|on' + IGNORED + rb'))')
+# The name is followed by ( { or a directive, or "on" (fragments). It can't end early, so prose like "a query,
+# mutation" isn't read as a query named "mutati" before "on".
+OPERATION = re.compile(rb'(query|mutation|subscription|fragment)' + IGNORED + rb'+([A-Za-z_][A-Za-z0-9_]*)'
+                       rb'(?![A-Za-z0-9_])(?=' + IGNORED + rb'*[({@]|' + IGNORED + rb'+on' + IGNORED + rb')')
 # A directive or a fragment's "on Type"
 HEADER = re.compile(IGNORED + rb'*(?:@[A-Za-z_]\w*|on' + IGNORED + rb'+[A-Za-z_]\w*)')
 
