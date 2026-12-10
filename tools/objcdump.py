@@ -185,8 +185,8 @@ class MachO:
                     c = self.ptr(a + i * 8)
                     if isinstance(c, int):
                         try: out.append(self.cls(c))
-                        except Exception as e:
-                            try: name = self.ro(c)['name']
+                        except Exception as e:  # read only the name: ro() would hit the same damaged list again
+                            try: name = self.cstr(self.ptr((self.ptr(c + 32) & ~7) + 24))
                             except Exception: name = None
                             out.append({'name': name, 'error': str(e) or type(e).__name__, 'super': None,
                                         'ivars': [], 'methods': [], 'classMethods': []})
