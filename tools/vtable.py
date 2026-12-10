@@ -5,7 +5,7 @@
 # fontAtCharacterIndex:'s ObjC thunk still calling entry 28.
 #   python -I tools/vtable.py <Twitch.app or .ipa>      (exits 1 if the emote size hook wouldn't install)
 # Diff two versions' output with addresses stripped: sed -E 's/0x[0-9a-f]+//g'
-import os, sys
+import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from objcdump import MachO, u32, i32
 
@@ -51,16 +51,22 @@ def check(m):
         return vt, ov
 
     def imp_of(c, sel):
-        data = m.ptr(c + 32) & ~7
-        ml = m.ptr(data + 32)
-        if not isinstance(ml, int) or not ml: return None
-        o = m.off(ml); ef, n = u32(d, o), u32(d, o + 4)
-        if not ef & 0x80000000: return None
-        for i in range(n):
-            e = ml + 8 + i * 12
-            ref = e + i32(d, m.off(e))
-            if (m.cstr(ref) if ef & 0x40000000 else m.cstr(m.ptr(ref))) == sel:
-                return e + 8 + i32(d, m.off(e + 8))
+        """class_getInstanceMethod's IMP: c's own methods, then its superclasses' (in this image)."""
+        for _ in range(16):
+            if not isinstance(c, int) or not c: return None
+            ml = m.ptr((m.ptr(c + 32) & ~7) + 32)
+            if isinstance(ml, int) and ml:
+                o = m.off(ml); ef, n = u32(d, o), u32(d, o + 4)
+                for i in range(n):
+                    if ef & 0x80000000:  # relative: 12-byte entries
+                        e = ml + 8 + i * 12
+                        ref = e + i32(d, m.off(e))
+                        if (m.cstr(ref) if ef & 0x40000000 else m.cstr(m.ptr(ref))) == sel:
+                            return e + 8 + i32(d, m.off(e + 8))
+                    else:  # absolute: {sel, types, imp} pointers
+                        e = ml + 8 + i * (ef & 0xFFFC)
+                        if m.cstr(m.ptr(e)) == sel: return m.ptr(e + 16)
+            c = m.ptr(c + 8)
         return None
 
     def thunk_entry(c, sel):
@@ -87,7 +93,7 @@ def check(m):
 
     # The ObjC thunks first, as hookEmoteSizes does: it falls back to the vtable only when neither thunk gives an entry
     sel = 'sizeOfImageAttachmentAtCharacterIndex:'
-    entries = [thunk_entry(c, sel) if imp_of(c, sel) is not None else None for c in (ms, cms)]
+    entries = [thunk_entry(c, sel) for c in (ms, cms)]  # None without a thunk (inherited ones count, as at runtime)
     if any(e is not None for e in entries):
         for e, name in zip(entries, ('MessageString', 'ChatMessageString')):
             expect(e is not None, '%s\'s %s thunk calls one of its vtable entries (found %s)' % (name, sel, e))
@@ -103,6 +109,7 @@ def check(m):
     vt, cov = t[0], ct[1]
     off, size = u32(d, m.off(vt)), u32(d, m.off(vt) + 4)
     expect((off, size) == (VTABLE_OFFSET, VTABLE_SIZE), 'vtable at word %d with %d entries (expected %d, %d)' % (off, size, VTABLE_OFFSET, VTABLE_SIZE))
+    if not ok: return ok, out
     kinds = []
     for i in range(size):
         md = vt + 8 + i * 8
@@ -140,6 +147,7 @@ def check(m):
 
 if __name__ == '__main__':
     from twitchapp import TwitchApp
-    ok, lines = check(MachO(TwitchApp(sys.argv[1]).binary('Twitch')))
+    try: ok, lines = check(MachO(TwitchApp(sys.argv[1]).binary('Twitch')))
+    except (ValueError, IndexError, TypeError, struct.error) as e: sys.exit('ERROR: Twitch\'s Swift metadata can\'t be read: %r' % e)
     print('\n'.join(lines))
     sys.exit(0 if ok else 1)

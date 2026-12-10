@@ -28,8 +28,9 @@ python -I tools/check.py tv.twitch-32.4.ipa --dylib com.gilesgc.freemote_1.0.0_i
 3. **Emote size vtable.** `hookEmoteSizes`'s choice from `Tweak.x`, run statically (`vtable.py`): 31.x's ObjC thunks
    when either one leads to a vtable entry (then both must), otherwise `imageSizeVTableEntries`'s checks.
 4. **Strings.** What Freemote matches (`STRINGS`): the names the React Native patch looks for, the emote card's
-   "Twitch Global Emote" and the persisted query hashes from `src/Chat/FMChannelPoints.m`. The React log functions
-   `Tweak.x` looks up with `dlsym` must be in React's export trie (`EXPORTS`). `main.jsbundle` is searched as bytes:
+   "Twitch Global Emote" and the persisted query hashes from `src/Chat/FMChannelPoints.m` (a dropped hash still works,
+   since Freemote resends the query as text, but it costs every claim a round trip, so update it). The React log functions
+   `Tweak.x` looks up with `dlsym` must be in React's export trie (`EXPORTS`). `main.jsbundle` (its Hermes header has to be intact) is searched as bytes:
    Hermes stores its strings packed together, so a name can also match inside a longer one (`EmotePart` in
    `insertChatEmotePartyBackdrop`), and a rename can go unnoticed. Check the JS patch on a device when the bundle changes.
 5. **Changed queries.** The text of each GQL document Freemote rewrites, answers or sends (`QUERIES`, plus every fragment

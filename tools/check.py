@@ -28,6 +28,7 @@ from twitchapp import TwitchApp
 import vtable
 
 REPO = os.path.dirname(TOOLS)
+HERMES_MAGIC = struct.pack('<Q', 0x1F1903C103BC1FC6)  # then the version, a 20-byte hash and the file length
 IMAGES = ['Twitch', 'TwitchKit', 'TwitchCore', 'React', 'ReactNativeDependencies', 'KMPMobileChat', 'Apollo_']
 HOLDER = 'KMPMCKotlinSelectorsHolder'
 
@@ -249,7 +250,8 @@ def main():
             classes[name]['classMethods'] = classes[name]['classMethods'] + cat['classMethods']
     if 'Twitch' not in machos: sys.exit('ERROR: no main binary')
     bundle = app.read('main.jsbundle')
-    if len(bundle) < 12: sys.exit('ERROR: main.jsbundle is damaged in the app (%d bytes)' % len(bundle))
+    if len(bundle) < 36 or bundle[:8] != HERMES_MAGIC or struct.unpack_from('<I', bundle, 32)[0] != len(bundle):
+        sys.exit('ERROR: main.jsbundle is damaged in the app (not Hermes bytecode of its declared length)')
     print('Twitch %s, minimum iOS %s, Hermes bytecode v%d, %d classes' % (
         app.version(), app.plist().get('MinimumOSVersion'), struct.unpack_from('<I', bundle, 8)[0], len(classes)))
 
@@ -334,14 +336,19 @@ def main():
         check(want in got, '2. swift layouts', '%s %s is %s (found %s)' % (image, name, ', '.join(want), got))
 
     # 3. Emote size vtable
-    good, lines = vtable.check(machos['Twitch'])
+    try: good, lines = vtable.check(machos['Twitch'])
+    except (ValueError, IndexError, TypeError, struct.error) as e: good, lines = False, ['BAD  Twitch\'s Swift metadata can\'t be read: %r' % e]
     for line in lines:
         if line.startswith('BAD'): fail('3. emote size vtable', line[5:])
         elif line.startswith('OK'): ok(line[5:])
     if not good and not any(l.startswith('BAD') for l in lines): fail('3. emote size vtable', '; '.join(lines))
 
     # 4. Strings
-    data = {'Twitch': machos['Twitch'].d, 'TwitchGraphQLAPI': app.binary('TwitchGraphQLAPI'), 'main.jsbundle': bundle}
+    gql = app.binary('TwitchGraphQLAPI')
+    try: encrypted = MachO(gql).cryptid
+    except Exception as e: sys.exit('ERROR: TwitchGraphQLAPI isn\'t a readable Mach-O: %s' % (e or type(e).__name__))
+    if encrypted: sys.exit('ERROR: TwitchGraphQLAPI is encrypted (cryptid %d); use a decrypted IPA' % encrypted)
+    data = {'Twitch': machos['Twitch'].d, 'TwitchGraphQLAPI': gql, 'main.jsbundle': bundle}
     def exported(image, symbol):
         try: return image in machos and machos[image].exports(symbol)
         except (IndexError, ValueError): return False  # a damaged export trie
