@@ -2,6 +2,10 @@
 #import "Log/FMLog.h"
 #import "FMUtilities.h"
 
+// How long a request can take before the last good response is used instead. Under FMHistoryEmoteTimeout, which includes
+// finding a video's channel first.
+#define FMSavedResponseDelay 2
+
 @implementation FMHTTPClient
 
 - (id)bttvEmoteInformationForChannelID:(NSString *)channelID {
@@ -86,7 +90,38 @@
     return value;
 }
 
+// Where the last good response from a URL is kept. iOS can clear this folder when it needs the space.
+static NSURL *savedResponseURL(NSURL *url) {
+    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSString *name = [url.absoluteString stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet];
+    return [[caches URLByAppendingPathComponent:@"Freemote" isDirectory:YES] URLByAppendingPathComponent:name];
+}
+
+// The response, or the last good one if it fails or takes longer than FMSavedResponseDelay: chat only waits a few seconds
+// for its emotes, and 7TV can take longer. A late response is still saved, for the next launch.
 - (id)getJSON:(NSURL *)url {
+    __block id result;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        result = [self fetchJSON:url];
+        dispatch_semaphore_signal(done);
+    });
+    BOOL late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, FMSavedResponseDelay * NSEC_PER_SEC)) != 0;
+    if(!late && result)
+        return result;
+
+    NSData *data = [NSData dataWithContentsOfURL:savedResponseURL(url)];
+    id saved = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if(saved) {
+        FMLog("Using the saved copy of %@ (%s)", url, late ? "slow response" : "request failed");
+        return saved;
+    }
+    if(late)
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    return result;
+}
+
+- (id)fetchJSON:(NSURL *)url {
     NSDate *start = [NSDate date];
     NSError *error;
     NSData *data = [NSData dataWithContentsOfURL:url options:0 error:&error];
@@ -98,10 +133,15 @@
     }
 
     id result = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
-    if(!result)
+    if(!result) {
         FMLog("Invalid JSON from %@ (%lu bytes): %@", url, (unsigned long)data.length, error.localizedDescription);
-    else
-        FMLog("Fetched %@ in %.1fs (%lu bytes)", url, duration, (unsigned long)data.length);
+        return nil;
+    }
+    FMLog("Fetched %@ in %.1fs (%lu bytes)", url, duration, (unsigned long)data.length);
+    NSURL *file = savedResponseURL(url);
+    [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    if(![data writeToURL:file options:NSDataWritingAtomic error:&error])
+        FMLogFirst(3, "Couldn't save %@: %@", url, error.localizedDescription);
     return result;
 }
 
