@@ -2,11 +2,63 @@
 #import "FMSharedAnimations.h"
 #import "Log/FMLog.h"
 #import <objc/runtime.h>
+#import <dlfcn.h>
+#include <stdbool.h>
 
-static Class attachmentClass;
+static Class attachmentClass, imageClass;
+static Ivar staticURLField, animatedURLField;
+static const void *optionalURLType, *nsURLType;
+static bool (*castValue)(void *, const void *, const void *, const void *, uintptr_t);
+
+// Ask Swift to conditionally bridge URL? to NSURL. Flags zero leave the source
+// intact on both success and failure. Never assume a particular URL layout.
+static BOOL prepareURLBridge(void) {
+    const void *(*lookup)(const char *, size_t, const void *, const void *) =
+        dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInContext");
+    const void *(*classMetadata)(Class) = dlsym(RTLD_DEFAULT, "swift_getObjCClassMetadata");
+    castValue = dlsym(RTLD_DEFAULT, "swift_dynamicCast");
+    if(!lookup || !classMetadata || !castValue)
+        return NO;
+    const char name[] = "10Foundation3URLVSg";
+    optionalURLType = lookup(name, sizeof(name) - 1, NULL, NULL);
+    nsURLType = classMetadata(NSURL.class);
+    return optionalURLType && nsURLType;
+}
+
+static NSURL *attachmentURL(id data, Ivar field) {
+    const uint8_t *source = (const uint8_t *)(__bridge void *)data + ivar_getOffset(field);
+    void *result = NULL;
+    if(!castValue(&result, source, optionalURLType, nsURLType, 0))
+        return nil;
+    return (__bridge_transfer NSURL *)result;
+}
+
+static NSURL *resolveGIF(id data, NSDictionary *images) {
+    if(![data isKindOfClass:imageClass])
+        return nil;
+    BOOL hasURL = NO;
+    for(unsigned i = 0; i < 2; i++) {
+        NSURL *url = attachmentURL(data, i ? animatedURLField : staticURLField);
+        if(!url)
+            continue;
+        hasURL = YES;
+        NSURL *gif = images[url.absoluteString];
+        if(gif)
+            return gif;
+        for(NSString *component in url.pathComponents) {
+            gif = images[component];
+            if(gif)
+                return gif;
+        }
+        FMLogFirst(4, "VOD renderer unmatched URL host %@", url.host);
+    }
+    if(!hasURL)
+        FMLogFirst(4, "VOD renderer no readable layer URLs");
+    return nil;
+}
+
 static Ivar messageField, contentField, staticField;
 static char rowKey;
-static FMVODImages resolveImages;
 
 // Never leave our last frame on a recycled layer or overwrite a newer Twitch image.
 @interface FMVODTarget : NSObject
@@ -26,9 +78,10 @@ static FMVODImages resolveImages;
 @property (nonatomic, weak) CALayer *row;
 @property (nonatomic, weak) UIView *view;
 @property (nonatomic, weak) id message;
-@property (nonatomic, strong) NSMapTable *images;
+@property (nonatomic, strong) NSDictionary *images;
 @property (nonatomic, strong) NSMutableArray<FMVODTarget *> *targets;
-@property (nonatomic) NSUInteger retries;
+@property (nonatomic, strong) NSMapTable *matches;
+@property (nonatomic) CFTimeInterval blankSince;
 @end
 
 @implementation FMChatRow
@@ -40,6 +93,8 @@ static CADisplayLink *clockLink;
         [target restore];
     [_targets removeAllObjects];
     _images = nil;
+    _matches = nil;
+    _blankSince = 0;
     _message = nil;
     [active removeObject:self];
 }
@@ -52,13 +107,14 @@ static CADisplayLink *clockLink;
         [self reset];
         return;
     }
-    if(!_images.count && _retries) {
-        _images = resolveImages(message);
-        if(!--_retries && !_images.count) {
-            FMLogFirst(5, "VOD renderer missing message attachments");
-            [self reset];
-            return;
+    if(row.hidden || !row.contents) {
+        if(!_blankSince) {
+            FMLogFirst(8, "VOD renderer row hidden %d, bitmap %d", row.hidden, row.contents != nil);
+            _blankSince = time;
         }
+    } else if(_blankSince) {
+        FMLogFirst(12, "VOD renderer row visible after %.0f ms without visible bitmap", (time - _blankSince) * 1000);
+        _blankSince = 0;
     }
     NSUInteger used = 0;
     if(!row.hidden && !view.hidden && view.alpha > 0 && CGRectIntersectsRect(view.window.bounds, [view convertRect:view.bounds toView:view.window])) {
@@ -68,9 +124,18 @@ static CADisplayLink *clockLink;
             // Twitch 32.5 ImageAttachmentLayer.Content is { CGRect, MessageStringImageData }.
             const uint8_t *content = (const uint8_t *)(__bridge void *)attachment + ivar_getOffset(contentField);
             id data = (__bridge id)*(void *const *)(content + sizeof(CGRect));
-            NSURL *url = data ? [_images objectForKey:data] : nil;
-            if(!url)
+            if(!data)
                 continue;
+            id match = [_matches objectForKey:data];
+            if(!match) {
+                match = resolveGIF(data, _images) ?: NSNull.null;
+                [_matches setObject:match forKey:data];
+                if(match != NSNull.null)
+                    FMLogFirst(8, "VOD renderer matched layer URL");
+            }
+            if(match == NSNull.null)
+                continue;
+            NSURL *url = match;
             CALayer *layer = object_getIvar(attachment, staticField);
             if(!layer || layer.superlayer != attachment || layer.hidden || !layer.contents) {
                 FMLogFirst(5, "VOD renderer waiting for PNG layer (static %d, children %lu)",
@@ -132,7 +197,14 @@ void FMObserveChatRow(CALayer *row, UIView *view, FMVODImages images) {
         contentField = class_getInstanceVariable(attachmentClass, "content");
         staticField = class_getInstanceVariable(attachmentClass, "staticImageLayer");
         messageField = class_getInstanceVariable(objc_getClass("_TtC6Twitch18MessageStringLayer"), "messageString");
-        resolveImages = images;
+        imageClass = objc_getClass("_TtC6Twitch22MessageStringImageData");
+        staticURLField = class_getInstanceVariable(imageClass, "staticURL");
+        animatedURLField = class_getInstanceVariable(imageClass, "animatedURL");
+        if(!staticURLField || !animatedURLField || !prepareURLBridge()) {
+            FMLog("VOD renderer URL bridge unavailable");
+            contentField = NULL;
+            return;
+        }
         active = [NSHashTable weakObjectsHashTable];
     });
     if(!contentField || !staticField || !messageField ||
@@ -148,7 +220,7 @@ void FMObserveChatRow(CALayer *row, UIView *view, FMVODImages images) {
         [state reset];
         [CATransaction commit];
     }
-    NSMapTable *map = message ? images(message) : nil;
+    NSDictionary *map = message ? images(message) : nil;
     if(!map)
         return;
     if(!state) {
@@ -160,9 +232,10 @@ void FMObserveChatRow(CALayer *row, UIView *view, FMVODImages images) {
     state.view = view;
     state.message = message;
     state.images = map;
-    state.retries = 15;
+    state.matches = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+                                         valueOptions:NSPointerFunctionsStrongMemory];
     [active addObject:state];
-    FMLogFirst(8, "VOD renderer tracking %lu image identities", (unsigned long)map.count);
+    FMLogFirst(8, "VOD renderer tracking %lu emotes", (unsigned long)(map.count / 2));
     if(!clockLink) {
         clockLink = [CADisplayLink displayLinkWithTarget:FMChatRow.class selector:@selector(tick:)];
         clockLink.preferredFrameRateRange = CAFrameRateRangeMake(15, 15, 15);

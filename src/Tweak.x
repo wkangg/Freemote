@@ -2093,37 +2093,20 @@ static void dimIfDeleted(MessageStringView *view) {
 
 static NSDictionary<NSNumber *, TWMessageEmoteToken *> *emoteTokens(TWMessageString *messageString);
 
-// Match by character index in the message, then by image identity in the layer tree.
-// Badges, wrapped lines and zero-width overlays make positional matching unreliable.
-static NSMapTable *vodImages(id message) {
-    NSMapTable *images = nil;
-    NSDictionary *attachments = nil;
-    NSDictionary *tokens = emoteTokens(message);
-    for(NSNumber *index in tokens) {
-        TWMessageEmoteToken *token = tokens[index];
+// Only match URLs belonging to explicitly marked tokens in this message.
+static NSDictionary *vodImages(id message) {
+    NSMutableDictionary *images = nil;
+    for(TWMessageEmoteToken *token in emoteTokens(message).allValues) {
         NSString *key = [token respondsToSelector:@selector(emoteId)] ? token.emoteId : nil;
         if(![key hasPrefix:FMEmoteIDPrefix] || ![key hasSuffix:FMStillSuffix])
             continue;
         FMEmote *emote = emoteManager.emoteRegistry[emoteIDFromFreemoteID(key)];
         if(!emote.stillImageURL || !emote.image1x)
             continue;
-        if(!images) {
-            images = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality
-                                           valueOptions:NSPointerFunctionsStrongMemory];
-            const uint8_t *field = ivarAddress(message, "imageAttachmentsByCharacterIndex");
-            attachments = field ? swiftIntKeyedDictionary(field) : nil;
-        }
-        id attachment = attachments[index];
-        if(!attachment) {
-            NSAttributedString *text = swiftIvar(message, "_textStorage");
-            if(index.unsignedIntegerValue < text.length)
-                attachment = [text attribute:NSAttachmentAttributeName atIndex:index.unsignedIntegerValue effectiveRange:NULL];
-        }
-        if(![attachment isKindOfClass:objc_getClass("_TtC6Twitch32MessageStringImageDataAttachment")])
-            continue;
-        id data = swiftIvar(attachment, "imageData");
-        if(data)
-            [images setObject:emote.image1x forKey:data];
+        if(!images)
+            images = [NSMutableDictionary dictionary];
+        images[key] = emote.image1x;
+        images[emote.stillImageURL.absoluteString] = emote.image1x;
     }
     return images;
 }
