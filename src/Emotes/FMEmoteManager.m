@@ -190,6 +190,9 @@
 
 - (NSURL *)imageURLForEmoteID:(NSString *)emoteID {
     FMEmote *emote = self.emoteRegistry[emoteID];
+    // Reduce the pixels decoded per frame when chat repeats the same 7TV GIF.
+    if(emote.isAnimated && (emote.emoteType == SevenTV || emote.emoteType == SevenTVGlobal))
+        return emote.image1x ?: emote.image2x;
     return emote.image2x ?: emote.image1x;
 }
 
