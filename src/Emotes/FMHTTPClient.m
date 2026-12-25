@@ -123,25 +123,36 @@ static NSURL *savedResponseURL(NSURL *url) {
 
 - (id)fetchJSON:(NSURL *)url {
     NSDate *start = [NSDate date];
-    NSError *error;
-    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:&error];
+    __block NSData *data;
+    __block NSInteger status = 0;
+    __block NSError *error;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *responseData, NSURLResponse *response, NSError *responseError) {
+        data = responseData;
+        status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        error = responseError;
+        dispatch_semaphore_signal(done);
+    }] resume];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     NSTimeInterval duration = -start.timeIntervalSinceNow;
 
-    if(!data) {
-        FMLog("Request failed after %.1fs: %@ (%@)", duration, url, error.localizedDescription);
+    // Providers send their errors as JSON too, which mustn't replace the saved emotes
+    if(error || status != 200) {
+        FMLog("Request failed after %.1fs: %@ (%@)", duration, url, error.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)status]);
         return nil;
     }
 
-    id result = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
+    NSError *parseError;
+    id result = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
     if(!result) {
-        FMLog("Invalid JSON from %@ (%lu bytes): %@", url, (unsigned long)data.length, error.localizedDescription);
+        FMLog("Invalid JSON from %@ (%lu bytes): %@", url, (unsigned long)data.length, parseError.localizedDescription);
         return nil;
     }
     FMLog("Fetched %@ in %.1fs (%lu bytes)", url, duration, (unsigned long)data.length);
     NSURL *file = savedResponseURL(url);
     [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    if(![data writeToURL:file options:NSDataWritingAtomic error:&error])
-        FMLogFirst(3, "Couldn't save %@: %@", url, error.localizedDescription);
+    if(![data writeToURL:file options:NSDataWritingAtomic error:&parseError])
+        FMLogFirst(3, "Couldn't save %@: %@", url, parseError.localizedDescription);
     return result;
 }
 

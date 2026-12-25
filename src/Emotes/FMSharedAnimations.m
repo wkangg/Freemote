@@ -91,6 +91,8 @@ enum { FMMaxSharedFrames = 512 };
 @end
 
 static NSCache<NSData *, FMPlayback *> *playbacks;
+// Every playback still in use, so one the cache dropped is found again rather than started twice
+static NSMapTable<NSData *, FMPlayback *> *livePlaybacks;
 static Class gifClass;
 static Ivar imageIvar, linkIvar, animatingIvar;
 static char bindingKey;
@@ -106,7 +108,7 @@ static FMPlayback *playbackForImage(FLAnimatedImage *image) {
     if(![image isKindOfClass:gifClass] || image.loopCount || image.frameCount < 2 || image.frameCount > FMMaxSharedFrames
        || image.size.height > 112 || image.size.width > 512 || !image.data.length || image.data.length > 1024 * 1024)
         return nil;
-    FMPlayback *playback = [playbacks objectForKey:image.data];
+    FMPlayback *playback = [playbacks objectForKey:image.data] ?: [livePlaybacks objectForKey:image.data];
     if(playback) {
         FMLogFirst(12, "Shared chat GIF: reused %lu frames (%s decoder)", (unsigned long)image.frameCount,
                    playback.decoder == image ? "same" : "separate");
@@ -116,6 +118,7 @@ static FMPlayback *playbackForImage(FLAnimatedImage *image) {
     if(playback) {
         NSUInteger cost = image.data.length + ceil(image.size.width) * ceil(image.size.height) * 4 * image.frameCount;
         [playbacks setObject:playback forKey:[image.data copy] cost:cost];
+        [livePlaybacks setObject:playback forKey:image.data]; // the key lives as long as the playback's decoder
         FMLogFirst(8, "Shared chat GIF: %lu frames", (unsigned long)image.frameCount);
     }
     return playback;
@@ -265,6 +268,7 @@ void FMInstallSharedAnimations(void) {
         return;
     }
     playbacks = [NSCache new];
+    livePlaybacks = [NSMapTable weakToWeakObjectsMapTable];
     playbacks.countLimit = 16;
     playbacks.totalCostLimit = 16 * 1024 * 1024;
     scheduledBindings[0] = [NSHashTable weakObjectsHashTable];
