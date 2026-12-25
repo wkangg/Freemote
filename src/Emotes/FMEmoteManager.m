@@ -41,9 +41,10 @@
     // A provider turned off in settings is never fetched, so its lists stay empty
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     BOOL bttv = [defaults boolForKey:FMBTTVEnabledKey], ffz = [defaults boolForKey:FMFFZEnabledKey], sevenTV = [defaults boolForKey:FMSevenTVEnabledKey];
-    void (^fetch)(NSMutableArray *, NSUInteger, NSArray *(^)(void)) = ^(NSMutableArray *lists, NSUInteger index, NSArray *(^fetchEmotes)(void)) {
-        dispatch_group_async(group, queue, ^{
-            NSArray<FMEmote *> *emotes = fetchEmotes();
+    // A provider that answered with its saved emotes is published again when its new ones arrive, even after this returns
+    void (^fetch)(NSMutableArray *, NSUInteger, void (^)(FMJSONHandler), NSArray *(^)(id)) = ^(NSMutableArray *lists, NSUInteger index, void (^request)(FMJSONHandler), NSArray *(^parse)(id)) {
+        FMJSONHandler publish = ^(id info) {
+            NSArray<FMEmote *> *emotes = parse(info);
             @synchronized(self) {
                 lists[index] = emotes;
                 [self publishEmotes:emotes channelID:channelID globals:needsGlobals ? nil : knownGlobals globalLists:globalLists channelLists:channelLists];
@@ -52,29 +53,27 @@
             void (^channelEmotesChanged)(NSString *) = self.channelEmotesChanged;
             if(channelEmotesChanged)
                 channelEmotesChanged(channelID);
-        });
+        };
+        dispatch_group_async(group, queue, ^{ request(publish); });
     };
     if(needsGlobals && bttv)
-        fetch(globalLists, 0, ^NSArray *{ return [self emotesFromInfo:[httpClient bttvGlobalEmotes] type:BTTVGlobal]; });
+        fetch(globalLists, 0, ^(FMJSONHandler handler) { [httpClient bttvGlobalEmotesWithHandler:handler]; }, ^NSArray *(id info) { return [self emotesFromInfo:info type:BTTVGlobal]; });
     if(needsGlobals && ffz)
-        fetch(globalLists, 1, ^NSArray *{ return [self emotesFromInfo:[httpClient ffzGlobalEmotes] type:FFZGlobal]; });
+        fetch(globalLists, 1, ^(FMJSONHandler handler) { [httpClient ffzGlobalEmotesWithHandler:handler]; }, ^NSArray *(id info) { return [self emotesFromInfo:info type:FFZGlobal]; });
     if(needsGlobals && sevenTV)
-        fetch(globalLists, 2, ^NSArray *{
-            id info = [httpClient sevenTVGlobalEmotes];
+        fetch(globalLists, 2, ^(FMJSONHandler handler) { [httpClient sevenTVGlobalEmotesWithHandler:handler]; }, ^NSArray *(id info) {
             return [self emotesFromInfo:[info isKindOfClass:[NSDictionary class]] ? info[@"emotes"] : nil type:SevenTVGlobal];
         });
     if(bttv)
-        fetch(channelLists, 0, ^NSArray *{
-            id info = [httpClient bttvEmoteInformationForChannelID:channelID];
+        fetch(channelLists, 0, ^(FMJSONHandler handler) { [httpClient bttvEmoteInformationForChannelID:channelID handler:handler]; }, ^NSArray *(id info) {
             if(![info isKindOfClass:[NSDictionary class]])
                 return @[];
             return [[self emotesFromInfo:info[@"channelEmotes"] type:BTTV] arrayByAddingObjectsFromArray:[self emotesFromInfo:info[@"sharedEmotes"] type:BTTV]];
         });
     if(ffz)
-        fetch(channelLists, 1, ^NSArray *{ return [self emotesFromInfo:[httpClient ffzEmoteInformationForChannelID:channelID] type:FFZ]; });
+        fetch(channelLists, 1, ^(FMJSONHandler handler) { [httpClient ffzEmoteInformationForChannelID:channelID handler:handler]; }, ^NSArray *(id info) { return [self emotesFromInfo:info type:FFZ]; });
     if(sevenTV)
-        fetch(channelLists, 2, ^NSArray *{
-            id info = [httpClient sevenTVEmoteInformationForChannelID:channelID];
+        fetch(channelLists, 2, ^(FMJSONHandler handler) { [httpClient sevenTVEmoteInformationForChannelID:channelID handler:handler]; }, ^NSArray *(id info) {
             id emoteSet = [info isKindOfClass:[NSDictionary class]] ? info[@"emote_set"] : nil;
             return [self emotesFromInfo:[emoteSet isKindOfClass:[NSDictionary class]] ? emoteSet[@"emotes"] : nil type:SevenTV];
         });
@@ -124,9 +123,13 @@
             nameRegistry[emote.emoteText] = emote;
 
     // Emote IDs are unique across channels and providers, so one ID registry holds everything
-    NSMutableDictionary *registry = [self.emoteRegistry mutableCopy];
-    for(FMEmote *emote in emotes)
+    NSMutableDictionary<NSString *, FMEmote *> *registry = [self.emoteRegistry mutableCopy];
+    for(FMEmote *emote in emotes) {
+        // FFZ's sizes come separately, and can be in before a late response
+        if(!emote.aspectRatio)
+            emote.aspectRatio = registry[emote.emoteID].aspectRatio;
         registry[emote.emoteID] = emote;
+    }
     NSMutableDictionary *channelNameRegistries = [self.channelNameRegistries mutableCopy];
     channelNameRegistries[channelID] = nameRegistry;
 

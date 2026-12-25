@@ -8,28 +8,28 @@
 
 @implementation FMHTTPClient
 
-- (id)bttvEmoteInformationForChannelID:(NSString *)channelID {
-    return [self getJSON:[NSURL URLWithString:[@"https://api.betterttv.net/3/cached/users/twitch/" stringByAppendingString:channelID]]];
+- (void)bttvEmoteInformationForChannelID:(NSString *)channelID handler:(FMJSONHandler)handler {
+    [self getJSON:[NSURL URLWithString:[@"https://api.betterttv.net/3/cached/users/twitch/" stringByAppendingString:channelID]] handler:handler];
 }
 
-- (id)ffzEmoteInformationForChannelID:(NSString *)channelID {
-    return [self getJSON:[NSURL URLWithString:[@"https://api.betterttv.net/3/cached/frankerfacez/users/twitch/" stringByAppendingString:channelID]]];
+- (void)ffzEmoteInformationForChannelID:(NSString *)channelID handler:(FMJSONHandler)handler {
+    [self getJSON:[NSURL URLWithString:[@"https://api.betterttv.net/3/cached/frankerfacez/users/twitch/" stringByAppendingString:channelID]] handler:handler];
 }
 
-- (id)sevenTVEmoteInformationForChannelID:(NSString *)channelID {
-    return [self getJSON:[NSURL URLWithString:[@"https://7tv.io/v3/users/twitch/" stringByAppendingString:channelID]]];
+- (void)sevenTVEmoteInformationForChannelID:(NSString *)channelID handler:(FMJSONHandler)handler {
+    [self getJSON:[NSURL URLWithString:[@"https://7tv.io/v3/users/twitch/" stringByAppendingString:channelID]] handler:handler];
 }
 
-- (id)bttvGlobalEmotes {
-    return [self getJSON:[NSURL URLWithString:@"https://api.betterttv.net/3/cached/emotes/global"]];
+- (void)bttvGlobalEmotesWithHandler:(FMJSONHandler)handler {
+    [self getJSON:[NSURL URLWithString:@"https://api.betterttv.net/3/cached/emotes/global"] handler:handler];
 }
 
-- (id)ffzGlobalEmotes {
-    return [self getJSON:[NSURL URLWithString:@"https://api.betterttv.net/3/cached/frankerfacez/emotes/global"]];
+- (void)ffzGlobalEmotesWithHandler:(FMJSONHandler)handler {
+    [self getJSON:[NSURL URLWithString:@"https://api.betterttv.net/3/cached/frankerfacez/emotes/global"] handler:handler];
 }
 
-- (id)sevenTVGlobalEmotes {
-    return [self getJSON:[NSURL URLWithString:@"https://7tv.io/v3/emote-sets/global"]];
+- (void)sevenTVGlobalEmotesWithHandler:(FMJSONHandler)handler {
+    [self getJSON:[NSURL URLWithString:@"https://7tv.io/v3/emote-sets/global"] handler:handler];
 }
 
 - (id)ffzRoomForChannelID:(NSString *)channelID {
@@ -98,8 +98,8 @@ static NSURL *savedResponseURL(NSURL *url) {
 }
 
 // The response, or the last good one if it fails or takes longer than FMSavedResponseDelay: chat only waits a few seconds
-// for its emotes, and 7TV can take longer. A late response is still saved, for the next launch.
-- (id)getJSON:(NSURL *)url {
+// for its emotes, and 7TV can take longer. The handler gets a late response too once it's in.
+- (void)getJSON:(NSURL *)url handler:(FMJSONHandler)handler {
     __block id result;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -107,18 +107,40 @@ static NSURL *savedResponseURL(NSURL *url) {
         dispatch_semaphore_signal(done);
     });
     BOOL late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, FMSavedResponseDelay * NSEC_PER_SEC)) != 0;
-    if(!late && result)
-        return result;
+    if(!late && result) {
+        handler(result);
+        return;
+    }
 
     NSData *data = [NSData dataWithContentsOfURL:savedResponseURL(url)];
     id saved = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if(saved) {
         FMLog("Using the saved copy of %@ (%s)", url, late ? "slow response" : "request failed");
-        return saved;
+        handler(saved);
+        if(late) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+                if(result)
+                    handler(result);
+            });
+        }
+        return;
     }
     if(late)
         dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-    return result;
+    handler(result);
+}
+
+// Just the first answer
+- (id)getJSON:(NSURL *)url {
+    __block id json;
+    __block BOOL answered = NO;
+    [self getJSON:url handler:^(id response) {
+        if(!answered)
+            json = response;
+        answered = YES;
+    }];
+    return json;
 }
 
 - (id)fetchJSON:(NSURL *)url {
