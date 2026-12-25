@@ -2103,6 +2103,116 @@ static void dimIfDeleted(MessageStringView *view) {
 
 %end
 
+// The IDs of the comments a ChatReplayTableViewController shows, in order, or nil if they can't be read. displayedComments
+// is a Swift [VideoComment]: one reference to storage with the count at 16 and the elements from 32, rounded up to their
+// alignment. The stride (72) and alignment mask (80) are in the type's value witness table, just before its metadata. A
+// comment starts with its identifier, a struct of one String.
+static NSOrderedSet<NSString *> *replayCommentIDs(id controller) {
+    static const uint8_t *witnesses;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const uint8_t *const *(*metadata)(uintptr_t) = (const uint8_t *const *(*)(uintptr_t))dlsym(RTLD_DEFAULT, "$s9TwitchKit12VideoCommentVMa");
+        if(metadata)
+            witnesses = metadata(0)[-1];
+        else
+            FMLog("VideoComment changed, reloading VOD chat as Twitch does");
+    });
+    const uint8_t *field = ivarAddress(controller, "displayedComments");
+    uint64_t reference = field ? *(const uint64_t *)field : 0;
+    if(!witnesses || reference < FMLeastValidPointer || reference >> 62)
+        return nil;
+    const uint8_t *storage = (const uint8_t *)(uintptr_t)reference;
+    NSUInteger count = *(const NSUInteger *)(storage + 16), stride = *(const NSUInteger *)(witnesses + 72), mask = witnesses[80];
+    if(count > 10000) // Twitch keeps 250
+        return nil;
+    NSMutableOrderedSet<NSString *> *commentIDs = [NSMutableOrderedSet orderedSetWithCapacity:count];
+    for(NSUInteger i = 0; i < count; i++) {
+        NSString *commentID = swiftString(storage + ((32 + mask) & ~mask) + i * stride);
+        if(!commentID.length)
+            return nil;
+        [commentIDs addObject:commentID];
+    }
+    return commentIDs.count == count ? commentIDs : nil;
+}
+
+// Adds and removes just the rows that changed. NO if the table needs a full reload: nothing was added (so whatever changed
+// can affect every row), nothing was kept, or the table's rows aren't the ones in `shown`.
+static BOOL updateReplayRows(UITableView *table, NSOrderedSet<NSString *> *shown, NSOrderedSet<NSString *> *commentIDs) {
+    id<UITableViewDataSource> source = table.dataSource;
+    if(!shown || !commentIDs || !table.window)
+        return NO;
+    NSMutableOrderedSet<NSString *> *kept = [shown mutableCopy], *keptNow = [commentIDs mutableCopy];
+    [kept intersectOrderedSet:commentIDs];
+    [keptNow intersectOrderedSet:shown];
+    if(!kept.count || kept.count == commentIDs.count || ![kept isEqualToOrderedSet:keptNow])
+        return NO;
+
+    // One section has the comments. UIKit throws if any row count doesn't add up.
+    NSInteger sections = [source numberOfSectionsInTableView:table], comments = NSNotFound;
+    if(sections != table.numberOfSections)
+        return NO;
+    for(NSInteger section = 0; section < sections; section++) {
+        NSUInteger before = [table numberOfRowsInSection:section], after = [source tableView:table numberOfRowsInSection:section];
+        if(comments == NSNotFound && before == shown.count && after == commentIDs.count)
+            comments = section;
+        else if(before != after)
+            return NO;
+    }
+    if(comments == NSNotFound)
+        return NO;
+
+    NSMutableArray<NSIndexPath *> *removed = [NSMutableArray array], *added = [NSMutableArray array];
+    [shown enumerateObjectsUsingBlock:^(NSString *commentID, NSUInteger row, BOOL *stop) {
+        if(![kept containsObject:commentID])
+            [removed addObject:[NSIndexPath indexPathForRow:row inSection:comments]];
+    }];
+    [commentIDs enumerateObjectsUsingBlock:^(NSString *commentID, NSUInteger row, BOOL *stop) {
+        if(![kept containsObject:commentID])
+            [added addObject:[NSIndexPath indexPathForRow:row inSection:comments]];
+    }];
+    [UIView performWithoutAnimation:^{
+        [table performBatchUpdates:^{
+            [table deleteRowsAtIndexPaths:removed withRowAnimation:UITableViewRowAnimationNone];
+            [table insertRowsAtIndexPaths:added withRowAnimation:UITableViewRowAnimationNone];
+        } completion:nil];
+    }];
+    FMLogFirst(10, "VOD chat rows: added %lu, removed %lu, kept %lu", (unsigned long)added.count, (unsigned long)removed.count, (unsigned long)kept.count);
+    return YES;
+}
+
+// Twitch reloads the whole VOD chat table whenever comments come in, about once a second. Every visible row then hides its
+// text, throws away its emote layers and lays out again in the background, so all of chat blinks, longest with many GIFs.
+%hook ThemeableTableView
+
+%property (nonatomic, strong) NSOrderedSet *freemote_commentIDs;
+%property (nonatomic, strong) NSNumber *freemote_reloading;
+
+- (void)reloadData {
+    UITableView *table = self;
+    Class replay = objc_getClass("_TtC6Twitch29ChatReplayTableViewController");
+    if(!replay || ![table.dataSource isKindOfClass:replay]) {
+        %orig;
+        return;
+    }
+    NSOrderedSet *shown = [self freemote_commentIDs], *commentIDs = replayCommentIDs(table.dataSource);
+    // Set first: if UIKit reloads the table during the update, nothing is new and it's a full reload
+    [self setFreemote_commentIDs:commentIDs];
+    // Until a full reload is laid out, the rows on screen aren't the ones in `shown`
+    if([[self freemote_reloading] boolValue] || !updateReplayRows(table, shown, commentIDs)) {
+        [self setFreemote_reloading:@YES];
+        FMLogFirst(10, "VOD chat reloaded: %lu comments, then %lu", (unsigned long)shown.count, (unsigned long)commentIDs.count);
+        %orig;
+    }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    if([[self freemote_reloading] boolValue])
+        [self setFreemote_reloading:@NO];
+}
+
+%end
+
 static void joinedChannel(id channelID);
 
 %group KMPConnectionManager
@@ -2576,5 +2686,5 @@ static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tok
     moderatedChannels = [[NSMutableSet alloc] init];
     MessageStringViewClass = objc_getClass("_TtC6Twitch17MessageStringView");
     MessageStringLayerClass = objc_getClass("_TtC6Twitch18MessageStringLayer");
-    %init(MessageStringView = MessageStringViewClass, ChannelSettingsRepository = objc_getClass("_TtCC6Twitch17TwitchChatManager25ChannelSettingsRepository"), BitsConfigRepository = objc_getClass("_TtCC6Twitch17TwitchChatManager20BitsConfigRepository"), ApolloURLSessionClient = objc_getClass("_TtC6Apollo16URLSessionClient"), TKURLSessionClient = objc_getClass("_TtC9TwitchKit18TKURLSessionClient"), EmoteCardTitleView = objc_getClass("_TtC6Twitch18EmoteCardTitleView"), AccountMenuViewController = objc_getClass("_TtC6Twitch25AccountMenuViewController"), NSURLSessionWebSocketTask = objc_getClass("__NSURLSessionWebSocketTask") ?: [NSURLSessionWebSocketTask class]);
+    %init(MessageStringView = MessageStringViewClass, ThemeableTableView = objc_getClass("_TtC12TwitchCoreUI18ThemeableTableView"), ChannelSettingsRepository = objc_getClass("_TtCC6Twitch17TwitchChatManager25ChannelSettingsRepository"), BitsConfigRepository = objc_getClass("_TtCC6Twitch17TwitchChatManager20BitsConfigRepository"), ApolloURLSessionClient = objc_getClass("_TtC6Apollo16URLSessionClient"), TKURLSessionClient = objc_getClass("_TtC9TwitchKit18TKURLSessionClient"), EmoteCardTitleView = objc_getClass("_TtC6Twitch18EmoteCardTitleView"), AccountMenuViewController = objc_getClass("_TtC6Twitch25AccountMenuViewController"), NSURLSessionWebSocketTask = objc_getClass("__NSURLSessionWebSocketTask") ?: [NSURLSessionWebSocketTask class]);
 }

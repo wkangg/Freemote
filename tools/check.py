@@ -62,6 +62,8 @@ MEMBERS = {
     '_TtC6Twitch18MessageStringLayer': ['.messageString'],
     '_TtC9TwitchKit13TWChatMessage': ['.messageID', '.senderIdentity', '.date', '.badges', '.color'],
     '_TtC9TwitchKit19TWMessageEmoteToken': ['-emoteId'],
+    '_TtC6Twitch29ChatReplayTableViewController': ['.displayedComments', '-numberOfSectionsInTableView:',
+        '-tableView:numberOfRowsInSection:'],
 }
 # %hook names whose class src/ only knows at runtime. The KMP chat connection manager has no ObjC name (Tweak.x hooks
 # whatever class the factory returns), so its selectors are checked on the K/N holder, which lists every exported one.
@@ -88,6 +90,7 @@ FIELDS = [
     ('_TtC6Twitch13MessageString', 'emoteLocationsMap', 'SDySi<9TwitchKit19TWMessageEmoteTokenC>G'),
     ('_TtC6Twitch17ChatMessageString', 'chatMessage', '<9TwitchKit13TWChatMessageC>'),
     ('_TtC6Twitch26MessageStringLayoutManager', 'messageString', '<Twitch.MessageString>Sg'),
+    ('_TtC6Twitch29ChatReplayTableViewController', 'displayedComments', 'Say<9TwitchKit12VideoCommentV>G'),
     ('_TtC6Twitch18MessageStringLayer', 'messageString', '<Twitch.MessageString>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'senderIdentity', '<10TwitchCore8IdentityV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'date', '<10Foundation4DateV>Sg'),
@@ -102,6 +105,10 @@ IVAR_SIZES = {'senderIdentity': 56, 'messageID': 17}
 GAPS = [('senderIdentity', 'badges', 56), ('date', 'messageID', 16), ('messageID', 'color', 24)]
 LAYOUTS = [  # (image, type name, all its fields, as 'name : type'); hasKnownChatMessageLayout relies on their sizes
     ('TwitchKit', '<TwitchKit.TWChatMessage.MessageID>', ['live : SS', 'whisper : SS']),
+    ('TwitchKit', '<TwitchKit.VideoComment.Identifier>', ['rawValue : SS']),
+    ('TwitchKit', '<TwitchKit.VideoComment>', ['identifier : <TwitchKit.VideoComment.Identifier>',  # must stay first
+        'commenter : <TwitchKit.VideoComment.Commenter>', 'createdAt : <10Foundation4DateV>', 'contentOffset : Sd',
+        'state : <TwitchKit.VideoComment.State>', 'message : <TwitchKit.VideoComment.Message>']),
     ('TwitchCore', '<TwitchCore.Identity>', ['id : <s6UInt32V>', 'name : SS', 'rawDisplayName : SSSg', 'displayName : SS']),
 ]
 STRINGS = {
@@ -113,7 +120,7 @@ STRINGS = {
         b'historyMessageCount', b'pausedWindow', b'createStore', b'cloneElement', b'nativeLoggingHook',
         b'RN$registerCallableModule', b'irc-ws.chat.twitch.tv', b'chat-emote-', b'chat-emote-wrapper-'],
 }
-EXPORTS = {'React': ['_RCTGetLogFunction', '_RCTSetLogFunction']}  # dlsym'd by Tweak.x
+EXPORTS = {'React': ['_RCTGetLogFunction', '_RCTSetLogFunction'], 'TwitchKit': ['_$s9TwitchKit12VideoCommentVMa']}  # dlsym'd by Tweak.x
 # GQL documents Freemote rewrites, answers or sends, with the fragments they spread (added automatically)
 QUERIES = {
     'TwitchGraphQLAPI': ['query ChatHistory', 'query EmoteCard', 'query VideoCommentsByContentOffset',
@@ -124,7 +131,7 @@ QUERIES = {
 OPTIONAL_QUERIES = {'TwitchGraphQLAPI': ['query TheaterPortalPreload']}
 SYSTEM = re.compile(r'(__)?(NS|UI|CA)[A-Z]')
 # Hooked methods that a class only inherits from UIKit, which isn't in the checked images
-INHERITED = {'-didMoveToWindow'}
+INHERITED = {'-didMoveToWindow', '-reloadData', '-layoutSubviews'}
 CLASS_LOOKUP = r'(?:objc_getClass|NSClassFromString)\(\s*@?"([\w.]+)"\s*\)'
 
 
