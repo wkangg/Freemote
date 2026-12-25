@@ -68,7 +68,7 @@ void FMRegisterDefaults(void) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if(section == 0)
-        return @"Share Chat Animations synchronizes GIFs in native chat. In VOD chat, up to one 7TV emote animates per six comments on each page. Turn this off and restart Twitch for still 7TV emotes in VODs.";
+        return @"Share Chat Animations synchronizes repeated GIFs in native chat. Turn it off and restart Twitch to use still 7TV emotes in VODs.";
     if(section == 1)
         return @"Messages deleted by a moderator, or from a user who was timed out or banned, stay in chat, dimmed, including ones in the chat history. Chat also stays when a moderator clears it.";
     if(section == 2)

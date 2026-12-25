@@ -59,7 +59,7 @@ MEMBERS = {
     '_TtC6Twitch13MessageString': ['-fontAtCharacterIndex:', '.emoteLocationsMap'],
     '_TtC6Twitch17ChatMessageString': ['.chatMessage'],
     '_TtC6Twitch26MessageStringLayoutManager': ['.messageString'],
-    '_TtC6Twitch18MessageStringLayer': ['.messageString'],
+    '_TtC6Twitch18MessageStringLayer': ['.messageString', '.textLayer', '.contentHiddenReasons'],
     '_TtC9TwitchKit13TWChatMessage': ['.messageID', '.senderIdentity', '.date', '.badges', '.color'],
     '_TtC9TwitchKit19TWMessageEmoteToken': ['-emoteId'],
 }
@@ -89,6 +89,8 @@ FIELDS = [
     ('_TtC6Twitch17ChatMessageString', 'chatMessage', '<9TwitchKit13TWChatMessageC>'),
     ('_TtC6Twitch26MessageStringLayoutManager', 'messageString', '<Twitch.MessageString>Sg'),
     ('_TtC6Twitch18MessageStringLayer', 'messageString', '<Twitch.MessageString>Sg'),
+    ('_TtC6Twitch18MessageStringLayer', 'textLayer', 'So7CALayerC'),
+    ('_TtC6Twitch18MessageStringLayer', 'contentHiddenReasons', 'Shy<Twitch.MessageStringLayer.?.ContentHiddenReason>G'),
     ('_TtC9TwitchKit13TWChatMessage', 'senderIdentity', '<10TwitchCore8IdentityV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'date', '<10Foundation4DateV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'messageID', '<TwitchKit.TWChatMessage.MessageID>Sg'),
