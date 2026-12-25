@@ -474,9 +474,27 @@ static NSString *withoutJoinedMarks(NSString *text, BOOL afterEmote) {
     return result;
 }
 
+// Twitch builds an animated attachment for each GIF even when they share frames.
+// Space them out before layout. Each comments page has its own budget so seeks
+// and concurrent requests don't affect one another.
+typedef struct {
+    NSUInteger comment, nextAllowed, animated, still;
+} FMVideoAnimations;
+
+static BOOL animateVideoEmote(FMVideoAnimations *animations) {
+    if(!sharedAnimations || animations->comment < animations->nextAllowed) {
+        animations->still++;
+        return NO;
+    }
+    animations->nextAllowed = animations->comment + 6;
+    animations->animated++;
+    return YES;
+}
+
 // VOD comment fragments: plain text has no emote or mention. Emotes say where they are in the message (in code
 // points, `to` inclusive), so offsets are counted over every fragment, as the text ends up after any is taken out.
-static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionary<NSString *, FMEmote *> *nameRegistry, NSUInteger *emoteCount) {
+static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionary<NSString *, FMEmote *> *nameRegistry,
+                                                NSUInteger *emoteCount, FMVideoAnimations *animations) {
     NSMutableArray *newFragments = [[NSMutableArray alloc] init];
     __block NSUInteger offset = 0;
     __block BOOL afterEmote = NO;
@@ -516,7 +534,7 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
         };
         BOOL foundEmote = splitTextAtEmotes(text, nameRegistry, afterEmote, addText, ^(NSString *name, NSString *emoteID) {
             // Keep VOD stills separate from live GIFs in Twitch's image cache. Registry lookups ignore suffixes.
-            if(!sharedAnimations && nameRegistry[name].stillImageURL)
+            if(nameRegistry[name].stillImageURL && !animateVideoEmote(animations))
                 emoteID = [emoteID stringByAppendingString:FMStillSuffix];
             NSUInteger nameLength = codePointCount(name);
             // Apollo caches EmbeddedEmotes by ID, so it includes the position: with just the emote ID, every use of
@@ -569,14 +587,19 @@ static void addEmotesToVideoComments(id json, NSDictionary<NSString *, FMEmote *
 
     NSArray *edges = json[@"edges"];
     if([edges isKindOfClass:[NSArray class]]) {
+        FMVideoAnimations animations = {0};
         for(NSDictionary *edge in edges) {
             NSDictionary *node = [edge isKindOfClass:[NSDictionary class]] ? edge[@"node"] : nil;
             NSMutableDictionary *message = [node isKindOfClass:[NSDictionary class]] ? node[@"message"] : nil;
             if([message isKindOfClass:[NSMutableDictionary class]] && [message[@"messageFragments"] isKindOfClass:[NSArray class]]) {
-                message[@"messageFragments"] = addEmotesToVideoCommentFragments(message[@"messageFragments"], nameRegistry, emoteCount);
+                message[@"messageFragments"] = addEmotesToVideoCommentFragments(message[@"messageFragments"], nameRegistry, emoteCount, &animations);
+                animations.comment++;
                 (*commentCount)++;
             }
         }
+        if(animations.animated || animations.still)
+            FMLog("VOD 7TV GIFs: %lu animated, %lu shown as stills in %lu comments",
+                  (unsigned long)animations.animated, (unsigned long)animations.still, (unsigned long)animations.comment);
         return;
     }
 
