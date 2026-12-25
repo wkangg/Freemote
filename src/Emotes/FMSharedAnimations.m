@@ -1,12 +1,11 @@
 #import "FMSharedAnimations.h"
 #import "Log/FMLog.h"
-#import "Settings/FMSettings.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
-// Twitch 32.5 uses FLAnimatedImage in native chat. Keep its lazy frame cache and
-// let Twitch manage the display links (including pausing and removing them).
+// Twitch owns the attachment lifecycle. Eligible attachments share one refresh
+// callback while continuing to use Twitch's native GIF layers and decoder.
 @interface FLAnimatedImage : NSObject
 @property (readonly) NSData *data;
 @property (readonly) NSUInteger frameCount, loopCount;
@@ -84,7 +83,8 @@ enum { FMMaxSharedFrames = 512 };
 @property (nonatomic, weak) CALayer *layer;
 @property (nonatomic, weak) FLAnimatedImage *image;
 @property (nonatomic, strong) FMPlayback *playback;
-@property (nonatomic) CAFrameRateRange previousRate;
+@property (nonatomic, weak) CADisplayLink *link;
+@property (nonatomic) BOOL scheduled;
 @end
 @implementation FMChatBinding
 @end
@@ -96,34 +96,8 @@ static char bindingKey;
 static void (*originalDisplay)(CALayer *, SEL, CALayer *);
 static void (*originalRefresh)(id, SEL, CADisplayLink *);
 
-// Main-thread diagnostics. Report one idle interval after activity stops.
-static BOOL measureCallbacks, reportingCallbacks;
-static NSUInteger displayCalls, sharedRefreshes, nativeRefreshes, detachedRefreshes;
-static CFTimeInterval reportStart, refreshTime, longestRefresh;
-
-static void reportCallbacks(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        CFTimeInterval now = CACurrentMediaTime();
-        FMLog("Chat GIF activity over %.2fs: %lu displays, %lu shared refreshes, %lu native refreshes, %lu shared refreshes without a superlayer; refresh work %.2f ms total, %.2f ms max",
-              now - reportStart, (unsigned long)displayCalls, (unsigned long)sharedRefreshes,
-              (unsigned long)nativeRefreshes, (unsigned long)detachedRefreshes,
-              refreshTime * 1000, longestRefresh * 1000);
-        reportingCallbacks = displayCalls || sharedRefreshes || nativeRefreshes;
-        displayCalls = sharedRefreshes = nativeRefreshes = detachedRefreshes = 0;
-        refreshTime = longestRefresh = 0;
-        reportStart = now;
-        if(reportingCallbacks)
-            reportCallbacks();
-    });
-}
-
-static void startCallbackReport(void) {
-    if(reportingCallbacks)
-        return;
-    reportingCallbacks = YES;
-    reportStart = CACurrentMediaTime();
-    reportCallbacks();
-}
+static NSHashTable<FMChatBinding *> *scheduledBindings;
+static CADisplayLink *sharedLink;
 
 static FMPlayback *playbackForImage(FLAnimatedImage *image) {
     if(![image isKindOfClass:gifClass] || image.loopCount || image.frameCount < 2 || image.frameCount > FMMaxSharedFrames
@@ -144,15 +118,18 @@ static FMPlayback *playbackForImage(FLAnimatedImage *image) {
     return playback;
 }
 
-static BOOL drawFrame(CALayer *layer, FMPlayback *playback, CFTimeInterval time) {
+static BOOL drawFrame(CALayer *layer, FMPlayback *playback, CFTimeInterval time, BOOL batched) {
     CGImageRef frame = [playback frameAtTime:time].CGImage;
     if(!frame)
         return NO;
     if(layer.contents != (__bridge id)frame) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
+        if(!batched) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+        }
         layer.contents = (__bridge id)frame;
-        [CATransaction commit];
+        if(!batched)
+            [CATransaction commit];
     }
     return YES;
 }
@@ -161,63 +138,92 @@ static BOOL isAnimating(CALayer *layer) {
     return *((const uint8_t *)(__bridge void *)layer + ivar_getOffset(animatingIvar)) == 1;
 }
 
+@interface FMChatRefreshTarget : NSObject
+- (void)refresh:(CADisplayLink *)link;
+@end
+
+@implementation FMChatRefreshTarget
+- (void)refresh:(CADisplayLink *)link {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for(FMChatBinding *binding in scheduledBindings.allObjects) {
+        if(!binding.scheduled)
+            continue;
+        CALayer *layer = binding.layer;
+        CADisplayLink *nativeLink = binding.link;
+        if(!layer || !nativeLink || object_getIvar(layer, linkIvar) != nativeLink
+           || !binding.image || object_getIvar(layer, imageIvar) != binding.image) {
+            [scheduledBindings removeObject:binding];
+            binding.scheduled = NO;
+            if(layer && nativeLink && object_getIvar(layer, linkIvar) == nativeLink && isAnimating(layer))
+                nativeLink.paused = NO;
+            continue;
+        }
+        if(layer.superlayer && isAnimating(layer))
+            drawFrame(layer, binding.playback, link.timestamp, YES);
+    }
+    [CATransaction commit];
+    if(!scheduledBindings.anyObject) {
+        [link invalidate];
+        sharedLink = nil;
+    }
+}
+@end
+
+static void scheduleBinding(FMChatBinding *binding, CADisplayLink *link) {
+    link.paused = YES;
+    if(binding.scheduled)
+        return;
+    binding.scheduled = YES;
+    [scheduledBindings addObject:binding];
+    if(!sharedLink) {
+        sharedLink = [CADisplayLink displayLinkWithTarget:[FMChatRefreshTarget new] selector:@selector(refresh:)];
+        sharedLink.preferredFrameRateRange = CAFrameRateRangeMake(15, 15, 15);
+        [sharedLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+}
+
 static void displayChatLayer(CALayer *layer, SEL selector, CALayer *displayed) {
     CADisplayLink *link = layer == displayed && NSThread.isMainThread ? object_getIvar(layer, linkIvar) : nil;
     if(![link isKindOfClass:CADisplayLink.class]) {
         originalDisplay(layer, selector, displayed);
         return;
     }
-    if(measureCallbacks) {
-        displayCalls++;
-        startCallbackReport();
-    }
     FLAnimatedImage *image = object_getIvar(layer, imageIvar);
     FMChatBinding *binding = objc_getAssociatedObject(link, &bindingKey);
     if(!binding || !image || binding.image != image || binding.layer != layer) {
-        if(binding.playback)
-            link.preferredFrameRateRange = binding.previousRate;
+        if(binding.scheduled) {
+            [scheduledBindings removeObject:binding];
+            binding.scheduled = NO;
+            if(isAnimating(layer))
+                link.paused = NO;
+        }
         binding = [FMChatBinding new];
         binding.layer = layer;
+        binding.link = link;
         binding.image = image;
         binding.playback = playbackForImage(image);
-        if(binding.playback) {
-            binding.previousRate = link.preferredFrameRateRange;
-            link.preferredFrameRateRange = CAFrameRateRangeMake(15, 15, 15);
-        }
         objc_setAssociatedObject(link, &bindingKey, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     // Twitch's own currentFrame stops advancing when we take over refreshes.
     // Don't put that stale frame back on screen when a chat row redraws.
-    if(!binding.playback || !isAnimating(layer) || !drawFrame(layer, binding.playback, CACurrentMediaTime()))
-        originalDisplay(layer, selector, displayed);
+    if(binding.playback && isAnimating(layer) && drawFrame(layer, binding.playback, CACurrentMediaTime(), NO)) {
+        scheduleBinding(binding, link);
+        return;
+    }
+    originalDisplay(layer, selector, displayed);
 }
 
 static void refreshChatLayer(id proxy, SEL selector, CADisplayLink *link) {
-    BOOL mainThread = NSThread.isMainThread;
-    BOOL measuring = measureCallbacks && mainThread;
-    CFTimeInterval start = measuring ? CACurrentMediaTime() : 0;
-    FMChatBinding *binding = mainThread ? objc_getAssociatedObject(link, &bindingKey) : nil;
+    FMChatBinding *binding = NSThread.isMainThread ? objc_getAssociatedObject(link, &bindingKey) : nil;
     CALayer *layer = binding.layer;
-    BOOL shared = layer && binding.playback && object_getIvar(layer, linkIvar) == link
-        && object_getIvar(layer, imageIvar) == binding.image && binding.image
-        && isAnimating(layer) && drawFrame(layer, binding.playback, link.timestamp);
-    if(shared)
-        FMLogFirst(2, "Shared chat GIF: refresh active at %.1f Hz", 1.0 / (link.targetTimestamp - link.timestamp));
-    else
-        originalRefresh(proxy, selector, link);
-    if(measuring) {
-        CFTimeInterval elapsed = CACurrentMediaTime() - start;
-        refreshTime += elapsed;
-        longestRefresh = MAX(longestRefresh, elapsed);
-        if(shared) {
-            sharedRefreshes++;
-            if(!layer.superlayer)
-                detachedRefreshes++;
-        } else {
-            nativeRefreshes++;
-        }
-        startCallbackReport();
+    // Twitch can resume an existing native link as it reattaches a row.
+    if(binding.scheduled && layer && object_getIvar(layer, linkIvar) == link
+       && binding.image && object_getIvar(layer, imageIvar) == binding.image && isAnimating(layer)) {
+        link.paused = YES;
+        return;
     }
+    originalRefresh(proxy, selector, link);
 }
 
 BOOL FMInstallSharedAnimations(void) {
@@ -241,7 +247,7 @@ BOOL FMInstallSharedAnimations(void) {
     playbacks = [NSCache new];
     playbacks.countLimit = 16;
     playbacks.totalCostLimit = 16 * 1024 * 1024;
-    measureCallbacks = [NSUserDefaults.standardUserDefaults boolForKey:FMDebugLogKey];
+    scheduledBindings = [NSHashTable weakObjectsHashTable];
     originalDisplay = (void *)method_setImplementation(display, (IMP)displayChatLayer);
     originalRefresh = (void *)method_setImplementation(refresh, (IMP)refreshChatLayer);
     FMLog("Installed shared chat GIF hooks");
