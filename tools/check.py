@@ -29,12 +29,15 @@ import vtable
 
 REPO = os.path.dirname(TOOLS)
 HERMES_MAGIC = struct.pack('<Q', 0x1F1903C103BC1FC6)  # then the version, a 20-byte hash and the file length
-IMAGES = ['Twitch', 'TwitchKit', 'TwitchCore', 'React', 'ReactNativeDependencies', 'KMPMobileChat', 'Apollo_']
+IMAGES = ['Twitch', 'TwitchKit', 'TwitchCore', 'React', 'ReactNativeDependencies', 'KMPMobileChat', 'Apollo_', 'FLAnimatedImage_']
 HOLDER = 'KMPMCKotlinSelectorsHolder'
 
 # Members Freemote reads or calls that aren't hooked methods, so the source parse can't find them: '-sel', '+sel',
 # '.ivar'. Keep in sync with src/.
 MEMBERS = {
+    '_TtC6Twitch28AnimatedImageAttachmentLayer': ['-displayLayer:', '.animatedImage', '.displayLink', '.shouldAnimate'],
+    '_TtC6TwitchP33_C726B627434B8E7F95DF96D5670C42A916DisplayLinkProxy': ['-displayDidRefresh:'],
+    'FLAnimatedImage': ['-data', '-size', '-frameCount', '-loopCount', '-delayTimesForIndexes', '-imageLazilyCachedAtIndex:'],
     '_TtC6Twitch34ConfigurableAccessoryTableViewCell': ['-initWithStyle:reuseIdentifier:', '-configureWithTitle:',
         '.useDefaultBackgroundColor', '.customImageView'],
     '_TtC6Twitch18EmoteCardTitleView': ['.$__lazy_storage_$_titleTextView', '.$__lazy_storage_$_subtitleLabel',
@@ -71,9 +74,12 @@ LEGACY = {
     '_TtC6Twitch17ChatMessageString': ['-sizeOfImageAttachmentAtCharacterIndex:', '-chatMessage'],
     '_TtC9TwitchKit13TWChatMessage': ['-messageID', '-senderId', '-date'],
 }
-# Swift stored properties Tweak.x reads by layout: (class, field, expected mangled type), looked up on the class and its
+# Swift stored properties Freemote reads by layout: (class, field, expected mangled type), looked up on the class and its
 # superclasses. Class references (optional or not) are read with object_getIvar (swiftIvar); the rest as raw memory.
 FIELDS = [
+    ('_TtC6Twitch18AnimatedImageLayer', 'animatedImage', 'So15FLAnimatedImageCSg'),
+    ('_TtC6Twitch18AnimatedImageLayer', 'displayLink', 'So13CADisplayLinkCSg'),
+    ('_TtC6Twitch18AnimatedImageLayer', 'shouldAnimate', 'Sb'),
     ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'useDefaultBackgroundColor', 'Sb'),
     ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'customImageView', '<TwitchCoreUI.TwitchImageView>'),
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_titleTextView', 'So10UITextViewCSg'),
