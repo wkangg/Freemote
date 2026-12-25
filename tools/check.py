@@ -37,7 +37,7 @@ HOLDER = 'KMPMCKotlinSelectorsHolder'
 MEMBERS = {
     '_TtC6Twitch28AnimatedImageAttachmentLayer': ['-displayLayer:', '.animatedImage', '.displayLink', '.shouldAnimate'],
     '_TtC6TwitchP33_C726B627434B8E7F95DF96D5670C42A916DisplayLinkProxy': ['-displayDidRefresh:'],
-    'FLAnimatedImage': ['-data', '-size', '-frameCount', '-loopCount', '-delayTimesForIndexes', '-imageLazilyCachedAtIndex:'],
+    'FLAnimatedImage': ['-initWithAnimatedGIFData:', '-data', '-size', '-frameCount', '-loopCount', '-delayTimesForIndexes', '-imageLazilyCachedAtIndex:'],
     '_TtC6Twitch34ConfigurableAccessoryTableViewCell': ['-initWithStyle:reuseIdentifier:', '-configureWithTitle:',
         '.useDefaultBackgroundColor', '.customImageView'],
     '_TtC6Twitch18EmoteCardTitleView': ['.$__lazy_storage_$_titleTextView', '.$__lazy_storage_$_subtitleLabel',
@@ -56,10 +56,12 @@ MEMBERS = {
     'KMPMCChannelEventChatChannelUserMessagesCleared': ['-clearUserId', '-initWithClearUserId:'],
     'RCTInstance': ['-registerSegmentWithId:path:', '-callFunctionOnJSModule:method:args:'],
     '_TtC6Twitch25AccountMenuViewController': ['-numberOfSectionsInTableView:'],
-    '_TtC6Twitch13MessageString': ['-fontAtCharacterIndex:', '.emoteLocationsMap'],
-    '_TtC6Twitch17ChatMessageString': ['.chatMessage'],
+    '_TtC6Twitch13MessageString': ['-fontAtCharacterIndex:', '.emoteLocationsMap', '._textStorage'],
+    '_TtC6Twitch17ChatMessageString': ['.chatMessage', '.imageAttachmentsByCharacterIndex'],
     '_TtC6Twitch26MessageStringLayoutManager': ['.messageString'],
-    '_TtC6Twitch18MessageStringLayer': ['.messageString', '.textLayer', '.contentHiddenReasons'],
+    '_TtC6Twitch18MessageStringLayer': ['.messageString'],
+    '_TtC6Twitch20ImageAttachmentLayer': ['.content', '.staticImageLayer'],
+    '_TtC6Twitch32MessageStringImageDataAttachment': ['.imageData'],
     '_TtC9TwitchKit13TWChatMessage': ['.messageID', '.senderIdentity', '.date', '.badges', '.color'],
     '_TtC9TwitchKit19TWMessageEmoteToken': ['-emoteId'],
 }
@@ -86,11 +88,14 @@ FIELDS = [
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_subtitleLabel', 'So7UILabelCSg'),
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_labelsStackView', 'So11UIStackViewCSg'),
     ('_TtC6Twitch13MessageString', 'emoteLocationsMap', 'SDySi<9TwitchKit19TWMessageEmoteTokenC>G'),
+    ('_TtC6Twitch13MessageString', '_textStorage', 'So25NSMutableAttributedStringCSg'),
     ('_TtC6Twitch17ChatMessageString', 'chatMessage', '<9TwitchKit13TWChatMessageC>'),
     ('_TtC6Twitch26MessageStringLayoutManager', 'messageString', '<Twitch.MessageString>Sg'),
     ('_TtC6Twitch18MessageStringLayer', 'messageString', '<Twitch.MessageString>Sg'),
-    ('_TtC6Twitch18MessageStringLayer', 'textLayer', 'So7CALayerC'),
-    ('_TtC6Twitch18MessageStringLayer', 'contentHiddenReasons', 'Shy<Twitch.MessageStringLayer.?.ContentHiddenReason>G'),
+    ('_TtC6Twitch17ChatMessageString', 'imageAttachmentsByCharacterIndex', 'SDySi<Twitch.MessageStringImageDataAttachment>G'),
+    ('_TtC6Twitch32MessageStringImageDataAttachment', 'imageData', '<Twitch.MessageStringImageData>Sg'),
+    ('_TtC6Twitch20ImageAttachmentLayer', 'content', '<Twitch.ImageAttachmentLayer.Content>'),
+    ('_TtC6Twitch20ImageAttachmentLayer', 'staticImageLayer', '<Twitch.StaticImageAttachmentLayer>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'senderIdentity', '<10TwitchCore8IdentityV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'date', '<10Foundation4DateV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'messageID', '<TwitchKit.TWChatMessage.MessageID>Sg'),
@@ -103,6 +108,7 @@ ORDER = ('_TtC9TwitchKit13TWChatMessage', ['senderIdentity', 'badges', 'date', '
 IVAR_SIZES = {'senderIdentity': 56, 'messageID': 17}
 GAPS = [('senderIdentity', 'badges', 56), ('date', 'messageID', 16), ('messageID', 'color', 24)]
 LAYOUTS = [  # (image, type name, all its fields, as 'name : type'); hasKnownChatMessageLayout relies on their sizes
+    ('Twitch', '<Twitch.ImageAttachmentLayer.Content>', ['frame : <__C.CGRect>', 'imageData : <Twitch.MessageStringImageData>']),
     ('TwitchKit', '<TwitchKit.TWChatMessage.MessageID>', ['live : SS', 'whisper : SS']),
     ('TwitchCore', '<TwitchCore.Identity>', ['id : <s6UInt32V>', 'name : SS', 'rawDisplayName : SSSg', 'displayName : SS']),
 ]

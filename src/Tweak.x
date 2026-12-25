@@ -517,7 +517,7 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
         };
         BOOL foundEmote = splitTextAtEmotes(text, nameRegistry, afterEmote, addText, ^(NSString *name, NSString *emoteID) {
             // Keep VOD stills separate from live GIFs in Twitch's image cache. Registry lookups ignore suffixes.
-            if(!sharedAnimations && nameRegistry[name].stillImageURL)
+            if(nameRegistry[name].stillImageURL)
                 emoteID = [emoteID stringByAppendingString:FMStillSuffix];
             NSUInteger nameLength = codePointCount(name);
             // Apollo caches EmbeddedEmotes by ID, so it includes the position: with just the emote ID, every use of
@@ -2091,6 +2091,43 @@ static void dimIfDeleted(MessageStringView *view) {
 
 %end
 
+static NSDictionary<NSNumber *, TWMessageEmoteToken *> *emoteTokens(TWMessageString *messageString);
+
+// Match by character index in the message, then by image identity in the layer tree.
+// Badges, wrapped lines and zero-width overlays make positional matching unreliable.
+static NSMapTable *vodImages(id message) {
+    NSMapTable *images = nil;
+    NSDictionary *attachments = nil;
+    NSDictionary *tokens = emoteTokens(message);
+    for(NSNumber *index in tokens) {
+        TWMessageEmoteToken *token = tokens[index];
+        NSString *key = [token respondsToSelector:@selector(emoteId)] ? token.emoteId : nil;
+        if(![key hasPrefix:FMEmoteIDPrefix] || ![key hasSuffix:FMStillSuffix])
+            continue;
+        FMEmote *emote = emoteManager.emoteRegistry[emoteIDFromFreemoteID(key)];
+        if(!emote.stillImageURL || !emote.image1x)
+            continue;
+        if(!images) {
+            images = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality
+                                           valueOptions:NSPointerFunctionsStrongMemory];
+            const uint8_t *field = ivarAddress(message, "imageAttachmentsByCharacterIndex");
+            attachments = field ? swiftIntKeyedDictionary(field) : nil;
+        }
+        id attachment = attachments[index];
+        if(!attachment) {
+            NSAttributedString *text = swiftIvar(message, "_textStorage");
+            if(index.unsignedIntegerValue < text.length)
+                attachment = [text attribute:NSAttachmentAttributeName atIndex:index.unsignedIntegerValue effectiveRange:NULL];
+        }
+        if(![attachment isKindOfClass:objc_getClass("_TtC6Twitch32MessageStringImageDataAttachment")])
+            continue;
+        id data = swiftIvar(attachment, "imageData");
+        if(data)
+            [images setObject:emote.image1x forKey:data];
+    }
+    return images;
+}
+
 // Chat rows are reused, and a row lays its text out again when it gets a new message
 %hook MessageStringView
 
@@ -2102,7 +2139,7 @@ static void dimIfDeleted(MessageStringView *view) {
     if(sharedAnimations)
         for(CALayer *layer in ((MessageStringView *)self).layer.sublayers)
             if([layer isKindOfClass:MessageStringLayerClass])
-                FMObserveChatRow(layer);
+                FMObserveChatRow(layer, (UIView *)self, vodImages);
     dimIfDeleted(self);
 }
 

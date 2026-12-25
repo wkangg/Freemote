@@ -1,159 +1,171 @@
 #import "FMChatRow.h"
+#import "FMSharedAnimations.h"
 #import "Log/FMLog.h"
-#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-static Ivar messageField, textField, reasonsField;
 static Class attachmentClass;
-static char observerKey;
+static Ivar messageField, contentField, staticField;
+static char rowKey;
+static FMVODImages resolveImages;
 
-// Twitch 32.5's native Set<ContentHiddenReason>. The layout task inserts
-// tag 0, while explicit hides insert tag 1. Accept only a singleton small
-// native table, with its element bytes immediately after the occupancy word.
-static BOOL layoutOnly(CALayer *row) {
-    const uint8_t *base = (__bridge const void *)row;
-    const uint8_t *set = *(const uint8_t *const *)(base + ivar_getOffset(reasonsField));
-    if(!set || ((uintptr_t)set & 7) || set[32] > 6 || *(const uint64_t *)(set + 16) != 1)
-        return NO;
-    unsigned buckets = 1u << set[32];
-    const uint8_t *elements = *(const uint8_t *const *)(set + 48);
-    if(elements != set + 64)
-        return NO;
-    uint64_t occupied = *(const uint64_t *)(set + 56) & (UINT64_MAX >> (64 - buckets));
-    return occupied && !(occupied & (occupied - 1)) && elements[__builtin_ctzll(occupied)] == 0;
-}
+// Never leave our last frame on a recycled layer or overwrite a newer Twitch image.
+@interface FMVODTarget : NSObject
+@property (nonatomic, weak) CALayer *layer;
+@property (nonatomic, strong) id poster, frame;
+@end
 
-// Reuse the backing images. Never copy Twitch's delegates, display links or loaders.
-static CALayer *stillLayer(CALayer *source, BOOL includeChildren) {
-    CALayer *copy = [CALayer layer];
-    copy.bounds = source.bounds;
-    copy.anchorPoint = source.anchorPoint;
-    copy.position = source.position;
-    copy.transform = source.transform;
-    copy.contentsScale = source.contentsScale;
-    copy.contentsGravity = source.contentsGravity;
-    copy.contentsRect = source.contentsRect;
-    copy.contents = source.contents;
-    copy.opacity = source.opacity;
-    copy.masksToBounds = source.masksToBounds;
-    if(includeChildren)
-        for(CALayer *child in source.sublayers)
-            if(!child.hidden && child.contents)
-                [copy addSublayer:stillLayer(child, NO)];
-    return copy;
+@implementation FMVODTarget
+- (void)restore {
+    CALayer *layer = _layer;
+    if(_frame && layer.contents == _frame)
+        layer.contents = _poster;
 }
+@end
 
 @interface FMChatRow : NSObject
-@property (nonatomic, weak) CALayer *row, *text;
+@property (nonatomic, weak) CALayer *row;
+@property (nonatomic, weak) UIView *view;
 @property (nonatomic, weak) id message;
-@property (nonatomic, strong) CALayer *preview;
-@property (nonatomic) CFTimeInterval started;
+@property (nonatomic, strong) NSMapTable *images;
+@property (nonatomic, strong) NSMutableArray<FMVODTarget *> *targets;
+@property (nonatomic) NSUInteger retries;
 @end
 
 @implementation FMChatRow
 static NSHashTable<FMChatRow *> *active;
 static CADisplayLink *clockLink;
 
-- (void)clear {
-    if(!_preview)
-        return;
-    [_preview removeFromSuperlayer];
-    _preview = nil;
+- (void)reset {
+    for(FMVODTarget *target in _targets)
+        [target restore];
+    [_targets removeAllObjects];
+    _images = nil;
+    _message = nil;
     [active removeObject:self];
-    FMLogFirst(10, "Chat row preview removed after %.0f ms", (CACurrentMediaTime() - _started) * 1000);
 }
 
-- (void)check {
+- (void)update:(CFTimeInterval)time {
     CALayer *row = _row;
-    if(_preview && (!row || !_text.hidden || !_message || object_getIvar(row, messageField) != _message
-                    || !CGRectEqualToRect(row.bounds, _preview.bounds) || !layoutOnly(row)
-                    || CACurrentMediaTime() - _started >= 0.5))
-        [self clear];
+    UIView *view = _view;
+    id message = row ? object_getIvar(row, messageField) : nil;
+    if(!view.window || row.superlayer != view.layer || !message || message != _message) {
+        [self reset];
+        return;
+    }
+    if(!_images.count && _retries) {
+        _images = resolveImages(message);
+        if(!--_retries && !_images.count) {
+            FMLogFirst(5, "VOD renderer missing message attachments");
+            [self reset];
+            return;
+        }
+    }
+    NSUInteger used = 0;
+    if(!row.hidden && !view.hidden && view.alpha > 0 && CGRectIntersectsRect(view.window.bounds, [view convertRect:view.bounds toView:view.window])) {
+        for(CALayer *attachment in row.sublayers) {
+            if(attachment.hidden || ![attachment isKindOfClass:attachmentClass])
+                continue;
+            // Twitch 32.5 ImageAttachmentLayer.Content is { CGRect, MessageStringImageData }.
+            const uint8_t *content = (const uint8_t *)(__bridge void *)attachment + ivar_getOffset(contentField);
+            id data = (__bridge id)*(void *const *)(content + sizeof(CGRect));
+            NSURL *url = data ? [_images objectForKey:data] : nil;
+            if(!url)
+                continue;
+            CALayer *layer = object_getIvar(attachment, staticField);
+            if(!layer || layer.superlayer != attachment || layer.hidden || !layer.contents) {
+                FMLogFirst(5, "VOD renderer waiting for PNG layer (static %d, children %lu)",
+                           layer != nil, (unsigned long)attachment.sublayers.count);
+                continue;
+            }
+            id frame = (__bridge id)FMVODFrame(url, time).CGImage;
+            if(!frame)
+                continue;
+            FMVODTarget *target = nil;
+            for(NSUInteger i = used; i < _targets.count; i++) {
+                if(_targets[i].layer == layer) {
+                    target = _targets[i];
+                    [_targets exchangeObjectAtIndex:i withObjectAtIndex:used];
+                    break;
+                }
+            }
+            if(!target) {
+                target = [FMVODTarget new];
+                target.layer = layer;
+                [_targets insertObject:target atIndex:used];
+                FMLogFirst(8, "VOD renderer animating static attachment");
+            }
+            used++;
+            if(layer.contents != target.frame)
+                target.poster = layer.contents;
+            target.frame = frame;
+            if(layer.contents != frame)
+                layer.contents = frame;
+        }
+    }
+    while(_targets.count > used) {
+        [_targets.lastObject restore];
+        [_targets removeLastObject];
+    }
 }
 
 + (void)tick:(CADisplayLink *)link {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     for(FMChatRow *state in active.allObjects)
-        [state check];
+        [state update:link.timestamp];
+    [CATransaction commit];
     if(!active.count) {
         [link invalidate];
         clockLink = nil;
     }
 }
-
-- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
-    if(context != &observerKey || !NSThread.isMainThread)
-        return;
-    CALayer *row = _row, *text = _text;
-    if(!row || !text || text.superlayer != row)
-        return;
-    id message = object_getIvar(row, messageField);
-    if(!text.hidden) {
-        [self clear];
-        _message = message;
-        return;
-    }
-    if(_preview)
-        return;
-    if(!message || message != _message || !text.contents || CGRectIsEmpty(row.bounds) || !layoutOnly(row)) {
-        FMLogFirst(10, "Chat row hidden: same message %d, bitmap %d, layout only %d",
-                   message && message == _message, text.contents != nil, layoutOnly(row));
-        return;
-    }
-    // Twitch detaches the image layers immediately after setting text.hidden.
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _preview = [CALayer layer];
-    _preview.anchorPoint = CGPointZero;
-    _preview.position = row.bounds.origin;
-    _preview.bounds = row.bounds;
-    for(CALayer *layer in row.sublayers) {
-        if(layer == text)
-            [_preview addSublayer:stillLayer(text, NO)];
-        else if(!layer.hidden && [layer isKindOfClass:attachmentClass])
-            [_preview addSublayer:stillLayer(layer, YES)];
-    }
-    [row addSublayer:_preview];
-    [CATransaction commit];
-    _started = CACurrentMediaTime();
-    if(!active)
-        active = [NSHashTable weakObjectsHashTable];
-    [active addObject:self];
-    if(!clockLink) {
-        clockLink = [CADisplayLink displayLinkWithTarget:FMChatRow.class selector:@selector(tick:)];
-        [clockLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    }
-    FMLogFirst(10, "Chat row preview with %lu layers", (unsigned long)_preview.sublayers.count);
-}
 @end
 
-void FMObserveChatRow(CALayer *row) {
+void FMObserveChatRow(CALayer *row, UIView *view, FMVODImages images) {
     if(!NSThread.isMainThread)
         return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         if(![NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] isEqual:@"32.5"])
             return;
-        Class cls = objc_getClass("_TtC6Twitch18MessageStringLayer");
         attachmentClass = objc_getClass("_TtC6Twitch20ImageAttachmentLayer");
-        messageField = class_getInstanceVariable(cls, "messageString");
-        textField = class_getInstanceVariable(cls, "textLayer");
-        reasonsField = class_getInstanceVariable(cls, "contentHiddenReasons");
+        contentField = class_getInstanceVariable(attachmentClass, "content");
+        staticField = class_getInstanceVariable(attachmentClass, "staticImageLayer");
+        messageField = class_getInstanceVariable(objc_getClass("_TtC6Twitch18MessageStringLayer"), "messageString");
+        resolveImages = images;
+        active = [NSHashTable weakObjectsHashTable];
     });
-    if(!messageField || !textField || !reasonsField || !attachmentClass)
+    if(!contentField || !staticField || !messageField ||
+       ivar_getOffset(contentField) + sizeof(CGRect) + sizeof(void *) > class_getInstanceSize(attachmentClass))
         return;
-    CALayer *text = object_getIvar(row, textField);
-    if(![text isKindOfClass:CALayer.class] || text.superlayer != row)
+    FMChatRow *state = objc_getAssociatedObject(row, &rowKey);
+    id message = object_getIvar(row, messageField);
+    if(state && message && state.message == message)
         return;
-    FMChatRow *state = objc_getAssociatedObject(text, &observerKey);
+    if(state) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [state reset];
+        [CATransaction commit];
+    }
+    NSMapTable *map = message ? images(message) : nil;
+    if(!map)
+        return;
     if(!state) {
         state = [FMChatRow new];
         state.row = row;
-        state.text = text;
-        if(!text.hidden)
-            state.message = object_getIvar(row, messageField);
-        objc_setAssociatedObject(text, &observerKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [text addObserver:state forKeyPath:@"hidden" options:0 context:&observerKey];
-        FMLogFirst(4, "Watching chat row (initially hidden %d)", text.hidden);
+        state.targets = [NSMutableArray array];
+        objc_setAssociatedObject(row, &rowKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    [state check];
+    state.view = view;
+    state.message = message;
+    state.images = map;
+    state.retries = 15;
+    [active addObject:state];
+    FMLogFirst(8, "VOD renderer tracking %lu image identities", (unsigned long)map.count);
+    if(!clockLink) {
+        clockLink = [CADisplayLink displayLinkWithTarget:FMChatRow.class selector:@selector(tick:)];
+        clockLink.preferredFrameRateRange = CAFrameRateRangeMake(15, 15, 15);
+        [clockLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
 }
