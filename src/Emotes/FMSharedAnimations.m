@@ -100,7 +100,7 @@ static void (*originalRefresh)(id, SEL, CADisplayLink *);
 static NSHashTable<FMChatBinding *> *scheduledBindings[2];
 static CADisplayLink *sharedLink;
 static NSUInteger nextBindingPhase;
-static NSUInteger refreshPhase;
+static NSUInteger refreshTick;
 
 static FMPlayback *playbackForImage(FLAnimatedImage *image) {
     if(![image isKindOfClass:gifClass] || image.loopCount || image.frameCount < 2 || image.frameCount > FMMaxSharedFrames
@@ -141,14 +141,28 @@ static BOOL isAnimating(CALayer *layer) {
     return *((const uint8_t *)(__bridge void *)layer + ivar_getOffset(animatingIvar)) == 1;
 }
 
+// NO in a closed chat, or while VOD chat is covered: updating those layers would only cost the video time
+static BOOL isOnScreen(CALayer *layer) {
+    for(; layer; layer = layer.superlayer) {
+        if(layer.hidden || layer.opacity <= 0)
+            return NO;
+        if([layer.delegate isKindOfClass:UIWindow.class])
+            return YES;
+    }
+    return NO;
+}
+
 @interface FMChatRefreshTarget : NSObject
 - (void)refresh:(CADisplayLink *)link;
 @end
 
 @implementation FMChatRefreshTarget
 - (void)refresh:(CADisplayLink *)link {
-    const NSUInteger phase = refreshPhase;
-    refreshPhase ^= 1;
+    // Each of the two groups is updated on every fourth tick, two ticks apart
+    const NSUInteger tick = refreshTick++ % 4;
+    if(tick % 2)
+        return;
+    const NSUInteger phase = tick / 2;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     NSHashTable<FMChatBinding *> *bindings = scheduledBindings[phase];
@@ -165,7 +179,7 @@ static BOOL isAnimating(CALayer *layer) {
                 nativeLink.paused = NO;
             continue;
         }
-        if(layer.superlayer && isAnimating(layer))
+        if(isAnimating(layer) && isOnScreen(layer))
             drawFrame(layer, binding.playback, link.timestamp, YES);
     }
     [CATransaction commit];
@@ -186,8 +200,9 @@ static void scheduleBinding(FMChatBinding *binding, CADisplayLink *link) {
     [scheduledBindings[binding.refreshPhase] addObject:binding];
     if(!sharedLink) {
         sharedLink = [CADisplayLink displayLinkWithTarget:[FMChatRefreshTarget new] selector:@selector(refresh:)];
-        // Spread the layer uploads over two ticks while each layer stays at 15 FPS.
-        sharedLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 30, 30);
+        // Each layer stays at 15 FPS (see refresh:). The link asks for 60 Hz, since a ProMotion display can drop to the rate
+        // the app asks for, and at 30 Hz a 30 FPS video's frames have no slack to land on time.
+        sharedLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);
         [sharedLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
 }

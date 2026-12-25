@@ -2172,17 +2172,17 @@ static void uncoverWhenShown(ThemeableTableView *table, CFTimeInterval start) {
             uncoverWhenShown(table, start);
             return;
         }
-        FMLogFirst(20, "VOD chat rows %s after %.0f ms", shown ? "shown" : "not shown yet", waited * 1000);
-        table.layer.mask = nil;
+        FMLogFirst(40, "VOD chat rows %s after %.0f ms", shown ? "shown" : "not shown yet", waited * 1000);
+        table.alpha = 1;
         [cover removeFromSuperview];
         table.freemote_cover = nil;
     });
 }
 
 // Keeps a picture of the table as it is now over it until the rows about to be added show their text, so they don't appear
-// blank first. Cells are see-through, so the table is masked out meanwhile (unlike hiding it, that leaves touches working).
+// blank first. Cells are see-through, so the table is transparent meanwhile (hitTest: below keeps it scrollable).
 static void coverReplayTable(ThemeableTableView *table) {
-    if(table.freemote_cover || table.layer.mask || !table.superview || table.tracking || table.dragging || table.decelerating)
+    if(table.freemote_cover || table.alpha < 1 || !table.superview || table.tracking || table.dragging || table.decelerating)
         return;
     UIView *cover = [table snapshotViewAfterScreenUpdates:NO];
     if(!cover)
@@ -2190,7 +2190,7 @@ static void coverReplayTable(ThemeableTableView *table) {
     cover.frame = table.frame;
     cover.userInteractionEnabled = NO;
     [table.superview insertSubview:cover aboveSubview:table];
-    table.layer.mask = [CALayer layer];
+    table.alpha = 0;
     table.freemote_cover = cover;
     uncoverWhenShown(table, CACurrentMediaTime());
 }
@@ -2230,14 +2230,18 @@ static BOOL updateReplayRows(ThemeableTableView *table, NSOrderedSet<NSString *>
         if(![kept containsObject:commentID])
             [added addObject:[NSIndexPath indexPathForRow:row inSection:comments]];
     }];
+    CFTimeInterval start = CACurrentMediaTime();
+    __block CFTimeInterval covered;
     [UIView performWithoutAnimation:^{
         coverReplayTable(table);
+        covered = CACurrentMediaTime();
         [table performBatchUpdates:^{
             [table deleteRowsAtIndexPaths:removed withRowAnimation:UITableViewRowAnimationNone];
             [table insertRowsAtIndexPaths:added withRowAnimation:UITableViewRowAnimationNone];
         } completion:nil];
     }];
-    FMLogFirst(10, "VOD chat rows: added %lu, removed %lu, kept %lu", (unsigned long)added.count, (unsigned long)removed.count, (unsigned long)kept.count);
+    FMLogFirst(40, "VOD chat rows: added %lu, removed %lu, kept %lu (picture %.1f ms, update %.1f ms)", (unsigned long)added.count, (unsigned long)removed.count,
+        (unsigned long)kept.count, (covered - start) * 1000, (CACurrentMediaTime() - covered) * 1000);
     return YES;
 }
 
@@ -2274,10 +2278,11 @@ static BOOL updateReplayRows(ThemeableTableView *table, NSOrderedSet<NSString *>
 }
 
 // While covered, the rows have already moved under the picture, so a tap on a row's menu button could open the menu (jump,
-// block, report) of someone else's comment. Scrolling still works.
+// block, report) of someone else's comment. Scrolling still works, though UIKit skips transparent views.
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *view = %orig;
-    return view && [self freemote_cover] ? self : view;
+    if([self freemote_cover])
+        return [self pointInside:point withEvent:event] ? self : nil;
+    return %orig;
 }
 
 %end
