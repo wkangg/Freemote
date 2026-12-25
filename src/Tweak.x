@@ -2100,7 +2100,7 @@ static void dimIfDeleted(MessageStringView *view) {
 - (void)layoutSubviews {
     %orig;
     if(sharedAnimations)
-        for(CALayer *layer in self.layer.sublayers)
+        for(CALayer *layer in ((MessageStringView *)self).layer.sublayers)
             if([layer isKindOfClass:MessageStringLayerClass])
                 FMObserveChatRow(layer);
     dimIfDeleted(self);
