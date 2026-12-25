@@ -1,5 +1,6 @@
 #import "FMSharedAnimations.h"
 #import "Log/FMLog.h"
+#import "Settings/FMSettings.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -95,6 +96,35 @@ static char bindingKey;
 static void (*originalDisplay)(CALayer *, SEL, CALayer *);
 static void (*originalRefresh)(id, SEL, CADisplayLink *);
 
+// Main-thread diagnostics. Report one idle interval after activity stops.
+static BOOL measureCallbacks, reportingCallbacks;
+static NSUInteger displayCalls, sharedRefreshes, nativeRefreshes, detachedRefreshes;
+static CFTimeInterval reportStart, refreshTime, longestRefresh;
+
+static void reportCallbacks(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        CFTimeInterval now = CACurrentMediaTime();
+        FMLog("Chat GIF activity over %.2fs: %lu displays, %lu shared refreshes, %lu native refreshes, %lu shared refreshes without a superlayer; refresh work %.2f ms total, %.2f ms max",
+              now - reportStart, (unsigned long)displayCalls, (unsigned long)sharedRefreshes,
+              (unsigned long)nativeRefreshes, (unsigned long)detachedRefreshes,
+              refreshTime * 1000, longestRefresh * 1000);
+        reportingCallbacks = displayCalls || sharedRefreshes || nativeRefreshes;
+        displayCalls = sharedRefreshes = nativeRefreshes = detachedRefreshes = 0;
+        refreshTime = longestRefresh = 0;
+        reportStart = now;
+        if(reportingCallbacks)
+            reportCallbacks();
+    });
+}
+
+static void startCallbackReport(void) {
+    if(reportingCallbacks)
+        return;
+    reportingCallbacks = YES;
+    reportStart = CACurrentMediaTime();
+    reportCallbacks();
+}
+
 static FMPlayback *playbackForImage(FLAnimatedImage *image) {
     if(![image isKindOfClass:gifClass] || image.loopCount || image.frameCount < 2 || image.frameCount > FMMaxSharedFrames
        || image.size.height > 112 || image.size.width > 512 || !image.data.length || image.data.length > 1024 * 1024)
@@ -137,6 +167,10 @@ static void displayChatLayer(CALayer *layer, SEL selector, CALayer *displayed) {
         originalDisplay(layer, selector, displayed);
         return;
     }
+    if(measureCallbacks) {
+        displayCalls++;
+        startCallbackReport();
+    }
     FLAnimatedImage *image = object_getIvar(layer, imageIvar);
     FMChatBinding *binding = objc_getAssociatedObject(link, &bindingKey);
     if(!binding || !image || binding.image != image || binding.layer != layer) {
@@ -159,15 +193,31 @@ static void displayChatLayer(CALayer *layer, SEL selector, CALayer *displayed) {
 }
 
 static void refreshChatLayer(id proxy, SEL selector, CADisplayLink *link) {
-    FMChatBinding *binding = NSThread.isMainThread ? objc_getAssociatedObject(link, &bindingKey) : nil;
+    BOOL mainThread = NSThread.isMainThread;
+    BOOL measuring = measureCallbacks && mainThread;
+    CFTimeInterval start = measuring ? CACurrentMediaTime() : 0;
+    FMChatBinding *binding = mainThread ? objc_getAssociatedObject(link, &bindingKey) : nil;
     CALayer *layer = binding.layer;
-    if(layer && binding.playback && object_getIvar(layer, linkIvar) == link
-       && object_getIvar(layer, imageIvar) == binding.image && binding.image
-       && isAnimating(layer) && drawFrame(layer, binding.playback, link.timestamp)) {
+    BOOL shared = layer && binding.playback && object_getIvar(layer, linkIvar) == link
+        && object_getIvar(layer, imageIvar) == binding.image && binding.image
+        && isAnimating(layer) && drawFrame(layer, binding.playback, link.timestamp);
+    if(shared)
         FMLogFirst(2, "Shared chat GIF: refresh active at %.1f Hz", 1.0 / (link.targetTimestamp - link.timestamp));
-        return;
+    else
+        originalRefresh(proxy, selector, link);
+    if(measuring) {
+        CFTimeInterval elapsed = CACurrentMediaTime() - start;
+        refreshTime += elapsed;
+        longestRefresh = MAX(longestRefresh, elapsed);
+        if(shared) {
+            sharedRefreshes++;
+            if(!layer.superlayer)
+                detachedRefreshes++;
+        } else {
+            nativeRefreshes++;
+        }
+        startCallbackReport();
     }
-    originalRefresh(proxy, selector, link);
 }
 
 BOOL FMInstallSharedAnimations(void) {
@@ -191,6 +241,7 @@ BOOL FMInstallSharedAnimations(void) {
     playbacks = [NSCache new];
     playbacks.countLimit = 16;
     playbacks.totalCostLimit = 16 * 1024 * 1024;
+    measureCallbacks = [NSUserDefaults.standardUserDefaults boolForKey:FMDebugLogKey];
     originalDisplay = (void *)method_setImplementation(display, (IMP)displayChatLayer);
     originalRefresh = (void *)method_setImplementation(refresh, (IMP)refreshChatLayer);
     FMLog("Installed shared chat GIF hooks");
