@@ -14,10 +14,9 @@
 - (UIImage *)imageLazilyCachedAtIndex:(NSUInteger)index;
 @end
 
-// Main thread only. The last layer releasing its playback also releases the decoder.
+// Main thread only. Keep the timeline alive across chat row replacements.
 @interface FMPlayback : NSObject
 @property (nonatomic, strong) FLAnimatedImage *decoder;
-@property (nonatomic, copy) NSData *key;
 @property (nonatomic, strong) UIImage *frame;
 - (UIImage *)frameAtTime:(CFTimeInterval)time;
 @end
@@ -33,7 +32,6 @@
     if(!(self = [super init]))
         return nil;
     _decoder = decoder;
-    _key = decoder.data;
     _tick = -1;
     _count = decoder.frameCount;
     if(_count < 2 || _count > sizeof(_ends) / sizeof(_ends[0]))
@@ -52,12 +50,12 @@
 - (UIImage *)frameAtTime:(CFTimeInterval)time {
     if(_tick < 0)
         _start = time;
-    // Sample the original timeline at 20 Hz. Missed ticks don't slow playback.
-    NSInteger tick = floor(MAX(0, time - _start) * 20 + 1e-6);
-    if(tick == _tick)
+    // A redraw can precede a callback whose display timestamp is slightly older.
+    NSInteger tick = lround(MAX(0, time - _start) * 15);
+    if(tick <= _tick)
         return _frame;
     _tick = tick;
-    NSUInteger phase = (tick * 5) % _duration;
+    NSUInteger phase = (tick * 100 / 15) % _duration;
     NSUInteger index = 0;
     while(index + 1 < _count && phase >= _ends[index])
         index++;
@@ -77,11 +75,12 @@
 @property (nonatomic, weak) CALayer *layer;
 @property (nonatomic, weak) FLAnimatedImage *image;
 @property (nonatomic, strong) FMPlayback *playback;
+@property (nonatomic) CAFrameRateRange previousRate;
 @end
 @implementation FMChatBinding
 @end
 
-static NSMapTable<NSData *, FMPlayback *> *playbacks;
+static NSCache<NSData *, FMPlayback *> *playbacks;
 static Class gifClass;
 static Ivar imageIvar, linkIvar, animatingIvar;
 static char bindingKey;
@@ -94,33 +93,61 @@ static FMPlayback *playbackForImage(FLAnimatedImage *image) {
         return nil;
     FMPlayback *playback = [playbacks objectForKey:image.data];
     if(playback) {
-        FMLogFirst(12, "Shared chat GIF: reusing frames (%s decoder)", playback.decoder == image ? "same" : "separate");
+        FMLogFirst(12, "Shared chat GIF: reused %lu frames (%s decoder)", (unsigned long)image.frameCount,
+                   playback.decoder == image ? "same" : "separate");
         return playback;
     }
     playback = [[FMPlayback alloc] initWithDecoder:image];
     if(playback) {
-        [playbacks setObject:playback forKey:playback.key];
+        NSUInteger cost = image.data.length + ceil(image.size.width) * ceil(image.size.height) * 4 * image.frameCount;
+        [playbacks setObject:playback forKey:[image.data copy] cost:cost];
         FMLogFirst(8, "Shared chat GIF: %lu frames", (unsigned long)image.frameCount);
     }
     return playback;
 }
 
+static BOOL drawFrame(CALayer *layer, FMPlayback *playback, CFTimeInterval time) {
+    CGImageRef frame = [playback frameAtTime:time].CGImage;
+    if(!frame)
+        return NO;
+    if(layer.contents != (__bridge id)frame) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.contents = (__bridge id)frame;
+        [CATransaction commit];
+    }
+    return YES;
+}
+
+static BOOL isAnimating(CALayer *layer) {
+    return *((const uint8_t *)(__bridge void *)layer + ivar_getOffset(animatingIvar)) == 1;
+}
+
 static void displayChatLayer(CALayer *layer, SEL selector, CALayer *displayed) {
-    originalDisplay(layer, selector, displayed);
-    if(layer != displayed || !NSThread.isMainThread)
+    CADisplayLink *link = layer == displayed && NSThread.isMainThread ? object_getIvar(layer, linkIvar) : nil;
+    if(![link isKindOfClass:CADisplayLink.class]) {
+        originalDisplay(layer, selector, displayed);
         return;
-    CADisplayLink *link = object_getIvar(layer, linkIvar);
-    if(![link isKindOfClass:CADisplayLink.class])
-        return;
+    }
     FLAnimatedImage *image = object_getIvar(layer, imageIvar);
     FMChatBinding *binding = objc_getAssociatedObject(link, &bindingKey);
-    if(!binding || binding.image != image || binding.layer != layer) {
+    if(!binding || !image || binding.image != image || binding.layer != layer) {
+        if(binding.playback)
+            link.preferredFrameRateRange = binding.previousRate;
         binding = [FMChatBinding new];
         binding.layer = layer;
         binding.image = image;
         binding.playback = playbackForImage(image);
+        if(binding.playback) {
+            binding.previousRate = link.preferredFrameRateRange;
+            link.preferredFrameRateRange = CAFrameRateRangeMake(15, 15, 15);
+        }
         objc_setAssociatedObject(link, &bindingKey, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // Twitch's own currentFrame stops advancing when we take over refreshes.
+    // Don't put that stale frame back on screen when a chat row redraws.
+    if(!binding.playback || !isAnimating(layer) || !drawFrame(layer, binding.playback, CACurrentMediaTime()))
+        originalDisplay(layer, selector, displayed);
 }
 
 static void refreshChatLayer(id proxy, SEL selector, CADisplayLink *link) {
@@ -128,17 +155,9 @@ static void refreshChatLayer(id proxy, SEL selector, CADisplayLink *link) {
     CALayer *layer = binding.layer;
     if(layer && binding.playback && object_getIvar(layer, linkIvar) == link
        && object_getIvar(layer, imageIvar) == binding.image && binding.image
-       && *((const uint8_t *)(__bridge void *)layer + ivar_getOffset(animatingIvar)) == 1) {
-        CGImageRef frame = [binding.playback frameAtTime:link.timestamp].CGImage;
-        if(frame) {
-            if(layer.contents != (__bridge id)frame) {
-                [CATransaction begin];
-                [CATransaction setDisableActions:YES];
-                layer.contents = (__bridge id)frame;
-                [CATransaction commit];
-            }
-            return;
-        }
+       && isAnimating(layer) && drawFrame(layer, binding.playback, link.timestamp)) {
+        FMLogFirst(2, "Shared chat GIF: refresh active at %.1f Hz", 1.0 / (link.targetTimestamp - link.timestamp));
+        return;
     }
     originalRefresh(proxy, selector, link);
 }
@@ -161,7 +180,9 @@ BOOL FMInstallSharedAnimations(void) {
         FMLog("Shared chat GIF hooks unavailable, using VOD stills");
         return NO;
     }
-    playbacks = [NSMapTable weakToWeakObjectsMapTable];
+    playbacks = [NSCache new];
+    playbacks.countLimit = 16;
+    playbacks.totalCostLimit = 16 * 1024 * 1024;
     originalDisplay = (void *)method_setImplementation(display, (IMP)displayChatLayer);
     originalRefresh = (void *)method_setImplementation(refresh, (IMP)refreshChatLayer);
     FMLog("Installed shared chat GIF hooks");
