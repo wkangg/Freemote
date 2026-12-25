@@ -48,10 +48,13 @@
                 lists[index] = emotes;
                 [self publishEmotes:emotes channelID:channelID globals:lists == globalLists ? nil : self.globalNameRegistry globalLists:globalLists channelLists:channelLists];
             }
-            // Even with none of its own: the first publish is what gives a channel its table (globals included)
+            // Even with none of its own: the first publish is what gives a channel its table (globals included). New globals
+            // change every channel's.
             void (^channelEmotesChanged)(NSString *) = self.channelEmotesChanged;
-            if(channelEmotesChanged)
-                channelEmotesChanged(channelID);
+            if(channelEmotesChanged) {
+                for(NSString *changedID in lists == globalLists ? self.channelNameRegistries.allKeys : @[channelID])
+                    channelEmotesChanged(changedID);
+            }
         };
         dispatch_group_async(group, queue, ^{ request(publish); });
     };
@@ -133,12 +136,12 @@
         registry[emote.emoteID] = emote;
     }
     NSMutableDictionary<NSString *, NSDictionary<NSString *, FMEmote *> *> *channelNameRegistries = [self.channelNameRegistries mutableCopy];
-    // Channels that loaded before these globals arrived get them too. Only added or replaced, never removed.
+    // Channels that loaded before these globals arrived get them too, under their own emotes
     if(globalsChanged) {
         for(NSString *otherID in self.channelNameRegistries) {
-            NSMutableDictionary<NSString *, FMEmote *> *names = [self.channelNameRegistries[otherID] mutableCopy];
-            [globals enumerateKeysAndObjectsUsingBlock:^(NSString *name, FMEmote *emote, BOOL *stop) {
-                if(!names[name] || names[name].isGlobal)
+            NSMutableDictionary<NSString *, FMEmote *> *names = [globals mutableCopy];
+            [self.channelNameRegistries[otherID] enumerateKeysAndObjectsUsingBlock:^(NSString *name, FMEmote *emote, BOOL *stop) {
+                if(!emote.isGlobal)
                     names[name] = emote;
             }];
             channelNameRegistries[otherID] = names;
