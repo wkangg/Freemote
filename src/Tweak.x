@@ -42,8 +42,10 @@ static dispatch_queue_t emoteQueue;
 // freemote_<emote ID>, then _<width per 100 of height> for an emote that isn't square: the React Native screen's chat
 // only gets the ID, so our patch to it (FMReactNativePatch.m) reads the emote's width from there
 static NSString *freemoteEmoteID(FMEmote *emote) {
-    long width = MAX(1, lround(emote.aspectRatio * 100));
-    if(emote.aspectRatio <= 0 || width == 100)
+    // FFZ sizes only reach the emote in the ID registry, which another channel's copy may have replaced
+    double aspectRatio = emoteManager.emoteRegistry[emote.emoteID].aspectRatio;
+    long width = MAX(1, lround(aspectRatio * 100));
+    if(aspectRatio <= 0 || width == 100)
         return [FMEmoteIDPrefix stringByAppendingString:emote.emoteID];
     return [NSString stringWithFormat:@"%@%@_%ld", FMEmoteIDPrefix, emote.emoteID, width];
 }
