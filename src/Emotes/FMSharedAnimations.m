@@ -85,6 +85,7 @@ enum { FMMaxSharedFrames = 512 };
 @property (nonatomic, strong) FMPlayback *playback;
 @property (nonatomic, weak) CADisplayLink *link;
 @property (nonatomic) BOOL scheduled;
+@property (nonatomic) NSUInteger refreshPhase;
 @end
 @implementation FMChatBinding
 @end
@@ -96,8 +97,10 @@ static char bindingKey;
 static void (*originalDisplay)(CALayer *, SEL, CALayer *);
 static void (*originalRefresh)(id, SEL, CADisplayLink *);
 
-static NSHashTable<FMChatBinding *> *scheduledBindings;
+static NSHashTable<FMChatBinding *> *scheduledBindings[2];
 static CADisplayLink *sharedLink;
+static NSUInteger nextBindingPhase;
+static NSUInteger refreshPhase;
 
 static FMPlayback *playbackForImage(FLAnimatedImage *image) {
     if(![image isKindOfClass:gifClass] || image.loopCount || image.frameCount < 2 || image.frameCount > FMMaxSharedFrames
@@ -144,16 +147,19 @@ static BOOL isAnimating(CALayer *layer) {
 
 @implementation FMChatRefreshTarget
 - (void)refresh:(CADisplayLink *)link {
+    const NSUInteger phase = refreshPhase;
+    refreshPhase ^= 1;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for(FMChatBinding *binding in scheduledBindings.allObjects) {
+    NSHashTable<FMChatBinding *> *bindings = scheduledBindings[phase];
+    for(FMChatBinding *binding in bindings.allObjects) {
         if(!binding.scheduled)
             continue;
         CALayer *layer = binding.layer;
         CADisplayLink *nativeLink = binding.link;
         if(!layer || !nativeLink || object_getIvar(layer, linkIvar) != nativeLink
            || !binding.image || object_getIvar(layer, imageIvar) != binding.image) {
-            [scheduledBindings removeObject:binding];
+            [bindings removeObject:binding];
             binding.scheduled = NO;
             if(layer && nativeLink && object_getIvar(layer, linkIvar) == nativeLink && isAnimating(layer))
                 nativeLink.paused = NO;
@@ -163,7 +169,7 @@ static BOOL isAnimating(CALayer *layer) {
             drawFrame(layer, binding.playback, link.timestamp, YES);
     }
     [CATransaction commit];
-    if(!scheduledBindings.anyObject) {
+    if(!scheduledBindings[0].anyObject && !scheduledBindings[1].anyObject) {
         [link invalidate];
         sharedLink = nil;
     }
@@ -175,10 +181,13 @@ static void scheduleBinding(FMChatBinding *binding, CADisplayLink *link) {
     if(binding.scheduled)
         return;
     binding.scheduled = YES;
-    [scheduledBindings addObject:binding];
+    binding.refreshPhase = nextBindingPhase;
+    nextBindingPhase ^= 1;
+    [scheduledBindings[binding.refreshPhase] addObject:binding];
     if(!sharedLink) {
         sharedLink = [CADisplayLink displayLinkWithTarget:[FMChatRefreshTarget new] selector:@selector(refresh:)];
-        sharedLink.preferredFrameRateRange = CAFrameRateRangeMake(15, 15, 15);
+        // Spread the layer uploads over two ticks while each layer stays at 15 FPS.
+        sharedLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 30, 30);
         [sharedLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
 }
@@ -193,7 +202,7 @@ static void displayChatLayer(CALayer *layer, SEL selector, CALayer *displayed) {
     FMChatBinding *binding = objc_getAssociatedObject(link, &bindingKey);
     if(!binding || !image || binding.image != image || binding.layer != layer) {
         if(binding.scheduled) {
-            [scheduledBindings removeObject:binding];
+            [scheduledBindings[binding.refreshPhase] removeObject:binding];
             binding.scheduled = NO;
             if(isAnimating(layer))
                 link.paused = NO;
@@ -247,7 +256,8 @@ BOOL FMInstallSharedAnimations(void) {
     playbacks = [NSCache new];
     playbacks.countLimit = 16;
     playbacks.totalCostLimit = 16 * 1024 * 1024;
-    scheduledBindings = [NSHashTable weakObjectsHashTable];
+    scheduledBindings[0] = [NSHashTable weakObjectsHashTable];
+    scheduledBindings[1] = [NSHashTable weakObjectsHashTable];
     originalDisplay = (void *)method_setImplementation(display, (IMP)displayChatLayer);
     originalRefresh = (void *)method_setImplementation(refresh, (IMP)refreshChatLayer);
     FMLog("Installed shared chat GIF hooks");
