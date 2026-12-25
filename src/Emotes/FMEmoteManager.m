@@ -9,7 +9,11 @@
 @property (atomic, copy) NSDictionary<NSString *, FMEmote *> *globalNameRegistry;
 @end
 
-@implementation FMEmoteManager
+@implementation FMEmoteManager {
+    // Both shared by every load, since a late response can arrive during another one. Only under @synchronized(self).
+    NSMutableArray<NSArray<FMEmote *> *> *_globalLists; // BTTV, FFZ, 7TV
+    NSMutableDictionary<NSString *, NSNumber *> *_ffzAspectRatios; // by emote ID
+}
 
 - (id)init {
     self = [super init];
@@ -20,6 +24,8 @@
         _channelNameRegistries = @{};
         _globalNameRegistry = @{};
         _loadedChannelIDs = [NSSet set];
+        _globalLists = [@[@[], @[], @[]] mutableCopy];
+        _ffzAspectRatios = [NSMutableDictionary dictionary];
     }
 
     return self;
@@ -32,7 +38,7 @@
     BOOL needsGlobals = self.globalNameRegistry.count == 0;
     // Each provider's emotes once its request is done, in name precedence order: later lists win a name, so channel
     // emotes win over globals with the same name
-    NSMutableArray<NSArray<FMEmote *> *> *globalLists = [@[@[], @[], @[]] mutableCopy];
+    NSMutableArray<NSArray<FMEmote *> *> *globalLists = _globalLists;
     NSMutableArray<NSArray<FMEmote *> *> *channelLists = [@[@[], @[], @[]] mutableCopy];
 
     dispatch_group_t group = dispatch_group_create();
@@ -45,16 +51,13 @@
         FMJSONHandler publish = ^(id info) {
             NSArray<FMEmote *> *emotes = parse(info);
             @synchronized(self) {
-                lists[index] = emotes;
-                [self publishEmotes:emotes channelID:channelID globals:lists == globalLists ? nil : self.globalNameRegistry globalLists:globalLists channelLists:channelLists];
+                // A failed request doesn't take away globals another load got
+                if(emotes.count || lists != globalLists)
+                    lists[index] = emotes;
+                [self publishEmotes:emotes channelID:channelID globals:lists == globalLists ? nil : self.globalNameRegistry channelLists:channelLists];
             }
-            // Even with none of its own: the first publish is what gives a channel its table (globals included). New globals
-            // change every channel's.
-            void (^channelEmotesChanged)(NSString *) = self.channelEmotesChanged;
-            if(channelEmotesChanged) {
-                for(NSString *changedID in lists == globalLists ? self.channelNameRegistries.allKeys : @[channelID])
-                    channelEmotesChanged(changedID);
-            }
+            // Even with none of its own: the first publish is what gives a channel its table (globals included)
+            [self emotesChangedForChannel:channelID globals:lists == globalLists];
         };
         dispatch_group_async(group, queue, ^{ request(publish); });
     };
@@ -98,25 +101,33 @@
 
     // Sizes land on the same emote objects, so messages after this show FFZ emotes at their own size
     dispatch_group_notify(sizeGroup, queue, ^{
-        NSDictionary *registry = self.emoteRegistry;
-        if(needsGlobals)
-            [self addFFZSizes:ffzGlobalSets toRegistry:registry];
-        [self addFFZSizes:ffzRoom toRegistry:registry];
-        // Our emote IDs carry the width, so the channel's names are sent again with the new ones
-        void (^channelEmotesChanged)(NSString *) = self.channelEmotesChanged;
-        if(channelEmotesChanged)
-            channelEmotesChanged(channelID);
+        @synchronized(self) {
+            if(needsGlobals)
+                [self addFFZSizes:ffzGlobalSets];
+            [self addFFZSizes:ffzRoom];
+        }
+        // Our emote IDs carry the width, so the names are sent again with the new ones
+        [self emotesChangedForChannel:channelID globals:needsGlobals];
     });
+}
+
+// Globals are in every channel's table
+- (void)emotesChangedForChannel:(NSString *)channelID globals:(BOOL)globals {
+    void (^channelEmotesChanged)(NSString *) = self.channelEmotesChanged;
+    if(!channelEmotesChanged)
+        return;
+    for(NSString *changedID in globals ? self.channelNameRegistries.allKeys : @[channelID])
+        channelEmotesChanged(changedID);
 }
 
 // Adds the emotes from a request that just finished, and rebuilds the channel's name registry from every list so
 // far (and the global one too, if `globals` is nil). Only under @synchronized(self).
 - (void)publishEmotes:(NSArray<FMEmote *> *)emotes channelID:(NSString *)channelID globals:(NSDictionary *)globals
-          globalLists:(NSArray<NSArray<FMEmote *> *> *)globalLists channelLists:(NSArray<NSArray<FMEmote *> *> *)channelLists {
+         channelLists:(NSArray<NSArray<FMEmote *> *> *)channelLists {
     NSMutableDictionary *nameRegistry = [NSMutableDictionary dictionary];
     BOOL globalsChanged = !globals;
     if(globalsChanged) {
-        for(NSArray<FMEmote *> *list in globalLists)
+        for(NSArray<FMEmote *> *list in _globalLists)
             for(FMEmote *emote in list)
                 nameRegistry[emote.emoteText] = emote;
         globals = [nameRegistry copy];
@@ -131,8 +142,9 @@
     NSMutableDictionary<NSString *, FMEmote *> *registry = [self.emoteRegistry mutableCopy];
     for(FMEmote *emote in emotes) {
         // FFZ's sizes come separately, and can be in before a late response
-        if(!emote.aspectRatio)
-            emote.aspectRatio = registry[emote.emoteID].aspectRatio;
+        NSNumber *ratio = _ffzAspectRatios[emote.emoteID];
+        if(ratio)
+            emote.aspectRatio = ratio.doubleValue;
         registry[emote.emoteID] = emote;
     }
     NSMutableDictionary<NSString *, NSDictionary<NSString *, FMEmote *> *> *channelNameRegistries = [self.channelNameRegistries mutableCopy];
@@ -179,9 +191,9 @@
     return emotes;
 }
 
-// FFZ API response: {sets: {<set ID>: {emoticons: [{id, width, height, ...}]}}}. Sets the aspect ratio of the FFZ
-// emotes with the same ID in the registry.
-- (void)addFFZSizes:(id)ffzInfo toRegistry:(NSDictionary<NSString *, FMEmote *> *)registry {
+// FFZ API response: {sets: {<set ID>: {emoticons: [{id, width, height, ...}]}}}. Keeps the FFZ emotes' aspect
+// ratios, and sets them on the ones already in the registry. Only under @synchronized(self).
+- (void)addFFZSizes:(id)ffzInfo {
     NSDictionary *sets = [ffzInfo isKindOfClass:[NSDictionary class]] ? ffzInfo[@"sets"] : nil;
     if(![sets isKindOfClass:[NSDictionary class]])
         return;
@@ -197,10 +209,10 @@
                || [emoticon[@"height"] doubleValue] <= 0)
                 continue;
             // Same ID suffix as FMEmote gives FFZ emotes
-            FMEmote *emote = registry[[[emoticon[@"id"] stringValue] stringByAppendingString:@"ffz"]];
-            if(emote.emoteType != FFZ && emote.emoteType != FFZGlobal)
-                continue;
-            emote.aspectRatio = [emoticon[@"width"] doubleValue] / [emoticon[@"height"] doubleValue];
+            NSString *emoteID = [[emoticon[@"id"] stringValue] stringByAppendingString:@"ffz"];
+            double ratio = [emoticon[@"width"] doubleValue] / [emoticon[@"height"] doubleValue];
+            _ffzAspectRatios[emoteID] = @(ratio);
+            self.emoteRegistry[emoteID].aspectRatio = ratio;
             count++;
         }
     }
