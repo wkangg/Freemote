@@ -23,8 +23,8 @@
 @end
 
 @implementation FMPlayback {
-    double _ends[256];
-    double _duration, _start;
+    uint32_t _ends[256], _duration;
+    double _start;
     NSInteger _tick;
     NSUInteger _index, _count;
 }
@@ -43,7 +43,8 @@
         double delay = [delays[@(i)] doubleValue];
         if(!isfinite(delay) || delay <= 0 || delay > 60)
             return nil;
-        _ends[i] = (_duration += delay);
+        // GIF delays are in hundredths of a second. Keep exact boundaries across loops.
+        _ends[i] = (_duration += MAX(1L, lround(delay * 100)));
     }
     return self;
 }
@@ -52,11 +53,11 @@
     if(_tick < 0)
         _start = time;
     // Sample the original timeline at 20 Hz. Missed ticks don't slow playback.
-    NSInteger tick = floor(MAX(0, time - _start) * 20);
+    NSInteger tick = floor(MAX(0, time - _start) * 20 + 1e-6);
     if(tick == _tick)
         return _frame;
     _tick = tick;
-    double phase = fmod(tick / 20.0, _duration);
+    NSUInteger phase = (tick * 5) % _duration;
     NSUInteger index = 0;
     while(index + 1 < _count && phase >= _ends[index])
         index++;
