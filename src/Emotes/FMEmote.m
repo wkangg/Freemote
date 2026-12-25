@@ -29,7 +29,7 @@
         if([user isKindOfClass:[NSDictionary class]] && [user[@"displayName"] isKindOfClass:[NSString class]])
             _ownerName = user[@"displayName"];
 
-        if(data[@"images"]) {
+        if([data[@"images"] isKindOfClass:[NSDictionary class]]) {
             _pageURL = [NSURL URLWithString:[@"https://www.frankerfacez.com/emoticon/" stringByAppendingString:_emoteID ?: @""]];
             //Emotes like this are ffz emotes, which have IDs that conflict with the default twitch emotes
             //To make them unique I add "ffz" to the end of the ID
@@ -62,10 +62,13 @@
         return NO;
 
     _emoteText = name;
-    // Suffixed like FFZ IDs so they can't collide with other providers
-    _emoteID = [emoteID stringByAppendingString:@"7tv"];
+    // The set's own flag, so a channel can turn it off for an emote that's zero-width by default
+    _isZeroWidth = [data[@"flags"] isKindOfClass:[NSNumber class]] && ([data[@"flags"] integerValue] & 1);
+    // Suffixed like FFZ IDs so they can't collide with other providers, or with the same emote in a channel that has the
+    // flag set differently
+    _emoteID = [emoteID stringByAppendingString:_isZeroWidth ? @"7tvzw" : @"7tv"];
     if([emoteData isKindOfClass:[NSDictionary class]]) {
-        _isAnimated = [emoteData[@"animated"] boolValue];
+        _isAnimated = [emoteData[@"animated"] isKindOfClass:[NSNumber class]] && [emoteData[@"animated"] boolValue];
         NSDictionary *owner = emoteData[@"owner"];
         if([owner isKindOfClass:[NSDictionary class]] && [owner[@"display_name"] isKindOfClass:[NSString class]])
             _ownerName = owner[@"display_name"];
@@ -77,8 +80,6 @@
            && [file[@"height"] isKindOfClass:[NSNumber class]] && [file[@"height"] doubleValue] > 0)
             _aspectRatio = [file[@"width"] doubleValue] / [file[@"height"] doubleValue];
     }
-    // The set's own flag, so a channel can turn it off for an emote that's zero-width by default
-    _isZeroWidth = [data[@"flags"] isKindOfClass:[NSNumber class]] && ([data[@"flags"] integerValue] & 1);
     _pageURL = [NSURL URLWithString:[@"https://7tv.app/emotes/" stringByAppendingString:emoteID]];
 
     // 7TV serves webp/avif plus gif (animated) or png (static); the app can only decode the latter

@@ -51,7 +51,7 @@
         FMJSONHandler publish = ^(id info) {
             NSArray<FMEmote *> *emotes = parse(info);
             @synchronized(self) {
-                // A failed request doesn't take away globals another load got
+                // An answer without emotes doesn't take away the globals there already are
                 if(emotes.count || lists != globalLists)
                     lists[index] = emotes;
                 [self publishEmotes:emotes channelID:channelID globals:lists == globalLists ? nil : self.globalNameRegistry channelLists:channelLists];
