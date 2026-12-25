@@ -3,7 +3,6 @@
 #import "Chat/FMRecentMessages.h"
 #import "Emotes/FMEmoteManager.h"
 #import "Emotes/FMSharedAnimations.h"
-#import "Emotes/FMChatRow.h"
 #import "Emotes/FMReactNativePatch.h"
 #import "FMUtilities.h"
 #import "Log/FMLog.h"
@@ -517,7 +516,7 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
         };
         BOOL foundEmote = splitTextAtEmotes(text, nameRegistry, afterEmote, addText, ^(NSString *name, NSString *emoteID) {
             // Keep VOD stills separate from live GIFs in Twitch's image cache. Registry lookups ignore suffixes.
-            if(nameRegistry[name].stillImageURL)
+            if(!sharedAnimations && nameRegistry[name].stillImageURL)
                 emoteID = [emoteID stringByAppendingString:FMStillSuffix];
             NSUInteger nameLength = codePointCount(name);
             // Apollo caches EmbeddedEmotes by ID, so it includes the position: with just the emote ID, every use of
@@ -2091,26 +2090,6 @@ static void dimIfDeleted(MessageStringView *view) {
 
 %end
 
-static NSDictionary<NSNumber *, TWMessageEmoteToken *> *emoteTokens(TWMessageString *messageString);
-
-// Only match URLs belonging to explicitly marked tokens in this message.
-static NSDictionary *vodImages(id message) {
-    NSMutableDictionary *images = nil;
-    for(TWMessageEmoteToken *token in emoteTokens(message).allValues) {
-        NSString *key = [token respondsToSelector:@selector(emoteId)] ? token.emoteId : nil;
-        if(![key hasPrefix:FMEmoteIDPrefix] || ![key hasSuffix:FMStillSuffix])
-            continue;
-        FMEmote *emote = emoteManager.emoteRegistry[emoteIDFromFreemoteID(key)];
-        if(!emote.stillImageURL || !emote.image1x)
-            continue;
-        if(!images)
-            images = [NSMutableDictionary dictionary];
-        images[key] = emote.image1x;
-        images[emote.stillImageURL.absoluteString] = emote.image1x;
-    }
-    return images;
-}
-
 // Chat rows are reused, and a row lays its text out again when it gets a new message
 %hook MessageStringView
 
@@ -2119,10 +2098,6 @@ static NSDictionary *vodImages(id message) {
 
 - (void)layoutSubviews {
     %orig;
-    if(sharedAnimations)
-        for(CALayer *layer in ((MessageStringView *)self).layer.sublayers)
-            if([layer isKindOfClass:MessageStringLayerClass])
-                FMObserveChatRow(layer, (UIView *)self, vodImages);
     dimIfDeleted(self);
 }
 

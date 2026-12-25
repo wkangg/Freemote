@@ -7,7 +7,6 @@
 // Twitch 32.5 uses FLAnimatedImage in native chat. Keep its lazy frame cache and
 // let Twitch manage the display links (including pausing and removing them).
 @interface FLAnimatedImage : NSObject
-- (instancetype)initWithAnimatedGIFData:(NSData *)data;
 @property (readonly) NSData *data;
 @property (readonly) NSUInteger frameCount, loopCount;
 @property (readonly) CGSize size;
@@ -22,8 +21,10 @@
 - (UIImage *)frameAtTime:(CFTimeInterval)time;
 @end
 
+enum { FMMaxSharedFrames = 512 };
+
 @implementation FMPlayback {
-    uint32_t _ends[256], _duration;
+    uint32_t _ends[FMMaxSharedFrames], _duration;
     double _start;
     NSInteger _tick;
     NSUInteger _index, _count;
@@ -57,9 +58,15 @@
         return _frame;
     _tick = tick;
     NSUInteger phase = (tick * 100 / 15) % _duration;
-    NSUInteger index = 0;
-    while(index + 1 < _count && phase >= _ends[index])
-        index++;
+    // Find the first frame ending strictly after this phase, even on a loop boundary.
+    NSUInteger index = 0, high = _count - 1;
+    while(index < high) {
+        NSUInteger mid = index + (high - index) / 2;
+        if(phase >= _ends[mid])
+            index = mid + 1;
+        else
+            high = mid;
+    }
     if(!_frame || index != _index) {
         UIImage *next = [_decoder imageLazilyCachedAtIndex:index];
         if(next) {
@@ -89,7 +96,7 @@ static void (*originalDisplay)(CALayer *, SEL, CALayer *);
 static void (*originalRefresh)(id, SEL, CADisplayLink *);
 
 static FMPlayback *playbackForImage(FLAnimatedImage *image) {
-    if(![image isKindOfClass:gifClass] || image.loopCount || image.frameCount < 2 || image.frameCount > 256
+    if(![image isKindOfClass:gifClass] || image.loopCount || image.frameCount < 2 || image.frameCount > FMMaxSharedFrames
        || image.size.height > 112 || image.size.width > 512 || !image.data.length || image.data.length > 1024 * 1024)
         return nil;
     FMPlayback *playback = [playbacks objectForKey:image.data];
@@ -105,53 +112,6 @@ static FMPlayback *playbackForImage(FLAnimatedImage *image) {
         FMLogFirst(8, "Shared chat GIF: %lu frames", (unsigned long)image.frameCount);
     }
     return playback;
-}
-
-// The static attachment is immediately usable. Fetch once per URL, never
-// capture a row in the completion, and leave the PNG alone on failure.
-UIImage *FMVODFrame(NSURL *url, CFTimeInterval time) {
-    static NSCache<NSURL *, FMPlayback *> *cache;
-    static NSMutableSet<NSURL *> *pending;
-    if(!cache) {
-        cache = [NSCache new];
-        cache.countLimit = 24;
-        cache.totalCostLimit = 24 * 1024 * 1024;
-        pending = [NSMutableSet set];
-    }
-    FMPlayback *playback = [cache objectForKey:url];
-    if(playback)
-        return [playback frameAtTime:time];
-    if([pending containsObject:url] || pending.count >= 32)
-        return nil;
-    [pending addObject:url];
-    FMLogFirst(5, "VOD renderer requesting GIF");
-    NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReturnCacheDataElseLoad timeoutInterval:10];
-    [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        FLAnimatedImage *decoder = nil;
-        if(!error && [(NSHTTPURLResponse *)response statusCode] == 200 && data.length >= 10 && data.length <= 1024 * 1024) {
-            const uint8_t *bytes = data.bytes;
-            unsigned width = bytes[6] | bytes[7] << 8, height = bytes[8] | bytes[9] << 8;
-            if(!memcmp(bytes, "GIF8", 4) && width && height && width <= 512 && height <= 112)
-                decoder = [[gifClass alloc] initWithAnimatedGIFData:data];
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            FMPlayback *loaded = playbackForImage(decoder);
-            if(loaded) {
-                NSUInteger cost = data.length + ceil(decoder.size.width) * ceil(decoder.size.height) * 4 * decoder.frameCount;
-                [cache setObject:loaded forKey:url cost:cost];
-                [pending removeObject:url];
-                FMLogFirst(8, "VOD renderer loaded %lu frames", (unsigned long)decoder.frameCount);
-            } else {
-                FMLogFirst(5, "VOD renderer keeping PNG (HTTP %ld, error %ld, %lu bytes, %lu frames, %lu loops)",
-                           (long)[(NSHTTPURLResponse *)response statusCode], (long)error.code,
-                           (unsigned long)data.length, (unsigned long)decoder.frameCount, (unsigned long)decoder.loopCount);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                    [pending removeObject:url];
-                });
-            }
-        });
-    }] resume];
-    return nil;
 }
 
 static BOOL drawFrame(CALayer *layer, FMPlayback *playback, CFTimeInterval time) {
@@ -221,7 +181,6 @@ BOOL FMInstallSharedAnimations(void) {
     Method refresh = class_getInstanceMethod(proxy, NSSelectorFromString(@"displayDidRefresh:"));
     if(!display || !refresh || !imageIvar || !linkIvar || !animatingIvar
        || method_getNumberOfArguments(display) != 3 || method_getNumberOfArguments(refresh) != 3
-       || ![gifClass instancesRespondToSelector:@selector(initWithAnimatedGIFData:)]
        || ![gifClass instancesRespondToSelector:@selector(data)] || ![gifClass instancesRespondToSelector:@selector(size)]
        || ![gifClass instancesRespondToSelector:@selector(loopCount)] || ![gifClass instancesRespondToSelector:@selector(frameCount)]
        || ![gifClass instancesRespondToSelector:@selector(imageLazilyCachedAtIndex:)]
