@@ -7,6 +7,7 @@
 #import "FMUtilities.h"
 #import "Log/FMLog.h"
 #import "Settings/FMSettings.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <mach/mach.h>
 #import <dlfcn.h>
@@ -27,6 +28,9 @@
 // How long the React Native emote picker's emote sets wait for the channel's emotes when other queries were batched
 // into the same request (they wait too). On their own they wait FMHistoryEmoteTimeout.
 #define FMBatchedEmoteSetsTimeout 1.5
+
+// How long VOD chat keeps showing its old rows while new ones are laid out
+#define FMReplayCoverTimeout 0.75
 
 // How long the React Native screen's chat history waits for the channel's recent messages (see FMRecentMessages.h).
 // Twitch can batch other queries into the same request, which wait with it, so then it's FMBatchedEmoteSetsTimeout.
@@ -2135,9 +2139,65 @@ static NSOrderedSet<NSString *> *replayCommentIDs(id controller) {
     return commentIDs.count == count ? commentIDs : nil;
 }
 
+// Whether every message in a layer tree is showing its text, laid out for the size it has now. Twitch hides a message's text
+// while it lays it out in the background, and does so twice for a new row: first for the cell's initial height (cut off
+// with "..."), then for its real one. lastLayout starts with the message, then the bounds it was laid out for.
+static BOOL messagesAreShown(CALayer *layer) {
+    if([layer isKindOfClass:MessageStringLayerClass]) {
+        CALayer *textLayer = swiftIvar(layer, "textLayer");
+        const uint8_t *layout = ivarAddress(layer, "lastLayout");
+        if(!textLayer || !layout)
+            return YES; // Twitch changed: don't wait
+        CGRect bounds;
+        memcpy(&bounds, layout + 8, sizeof(bounds));
+        return !textLayer.hidden && CGSizeEqualToSize(bounds.size, layer.bounds.size);
+    }
+    for(CALayer *sublayer in layer.sublayers) {
+        if(!messagesAreShown(sublayer))
+            return NO;
+    }
+    return YES;
+}
+
+// Uncovers the table once its new rows show their text, or it's scrolled, moved or out of time
+static void uncoverWhenShown(ThemeableTableView *table, CFTimeInterval start) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 60), dispatch_get_main_queue(), ^{
+        UIView *cover = table.freemote_cover;
+        CFTimeInterval waited = CACurrentMediaTime() - start;
+        BOOL shown = YES;
+        for(UITableViewCell *cell in table.visibleCells)
+            shown = shown && messagesAreShown(cell.layer);
+        if(!shown && waited < FMReplayCoverTimeout && table.window && cover.superview == table.superview &&
+            CGRectEqualToRect(cover.frame, table.frame) && !table.tracking && !table.dragging && !table.decelerating) {
+            uncoverWhenShown(table, start);
+            return;
+        }
+        FMLogFirst(20, "VOD chat rows %s after %.0f ms", shown ? "shown" : "not shown yet", waited * 1000);
+        table.layer.mask = nil;
+        [cover removeFromSuperview];
+        table.freemote_cover = nil;
+    });
+}
+
+// Keeps a picture of the table as it is now over it until the rows about to be added show their text, so they don't appear
+// blank first. Cells are see-through, so the table is masked out meanwhile (unlike hiding it, that leaves touches working).
+static void coverReplayTable(ThemeableTableView *table) {
+    if(table.freemote_cover || table.layer.mask || !table.superview || table.tracking || table.dragging || table.decelerating)
+        return;
+    UIView *cover = [table snapshotViewAfterScreenUpdates:NO];
+    if(!cover)
+        return;
+    cover.frame = table.frame;
+    cover.userInteractionEnabled = NO;
+    [table.superview insertSubview:cover aboveSubview:table];
+    table.layer.mask = [CALayer layer];
+    table.freemote_cover = cover;
+    uncoverWhenShown(table, CACurrentMediaTime());
+}
+
 // Adds and removes just the rows that changed. NO if the table needs a full reload: nothing was added (so whatever changed
 // can affect every row), nothing was kept, or the table's rows aren't the ones in `shown`.
-static BOOL updateReplayRows(UITableView *table, NSOrderedSet<NSString *> *shown, NSOrderedSet<NSString *> *commentIDs) {
+static BOOL updateReplayRows(ThemeableTableView *table, NSOrderedSet<NSString *> *shown, NSOrderedSet<NSString *> *commentIDs) {
     id<UITableViewDataSource> source = table.dataSource;
     if(!shown || !commentIDs || !table.window)
         return NO;
@@ -2171,6 +2231,7 @@ static BOOL updateReplayRows(UITableView *table, NSOrderedSet<NSString *> *shown
             [added addObject:[NSIndexPath indexPathForRow:row inSection:comments]];
     }];
     [UIView performWithoutAnimation:^{
+        coverReplayTable(table);
         [table performBatchUpdates:^{
             [table deleteRowsAtIndexPaths:removed withRowAnimation:UITableViewRowAnimationNone];
             [table insertRowsAtIndexPaths:added withRowAnimation:UITableViewRowAnimationNone];
@@ -2186,9 +2247,10 @@ static BOOL updateReplayRows(UITableView *table, NSOrderedSet<NSString *> *shown
 
 %property (nonatomic, strong) NSOrderedSet *freemote_commentIDs;
 %property (nonatomic, strong) NSNumber *freemote_reloading;
+%property (nonatomic, strong) UIView *freemote_cover;
 
 - (void)reloadData {
-    UITableView *table = self;
+    ThemeableTableView *table = self;
     Class replay = objc_getClass("_TtC6Twitch29ChatReplayTableViewController");
     if(!replay || ![table.dataSource isKindOfClass:replay]) {
         %orig;
@@ -2209,6 +2271,13 @@ static BOOL updateReplayRows(UITableView *table, NSOrderedSet<NSString *> *shown
     %orig;
     if([[self freemote_reloading] boolValue])
         [self setFreemote_reloading:@NO];
+}
+
+// While covered, the rows have already moved under the picture, so a tap on a row's menu button could open the menu (jump,
+// block, report) of someone else's comment. Scrolling still works.
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *view = %orig;
+    return view && [self freemote_cover] ? self : view;
 }
 
 %end

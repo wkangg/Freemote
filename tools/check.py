@@ -59,7 +59,7 @@ MEMBERS = {
     '_TtC6Twitch13MessageString': ['-fontAtCharacterIndex:', '.emoteLocationsMap'],
     '_TtC6Twitch17ChatMessageString': ['.chatMessage'],
     '_TtC6Twitch26MessageStringLayoutManager': ['.messageString'],
-    '_TtC6Twitch18MessageStringLayer': ['.messageString'],
+    '_TtC6Twitch18MessageStringLayer': ['.messageString', '.textLayer', '.lastLayout'],
     '_TtC9TwitchKit13TWChatMessage': ['.messageID', '.senderIdentity', '.date', '.badges', '.color'],
     '_TtC9TwitchKit19TWMessageEmoteToken': ['-emoteId'],
     '_TtC6Twitch29ChatReplayTableViewController': ['.displayedComments', '-numberOfSectionsInTableView:',
@@ -91,6 +91,8 @@ FIELDS = [
     ('_TtC6Twitch17ChatMessageString', 'chatMessage', '<9TwitchKit13TWChatMessageC>'),
     ('_TtC6Twitch26MessageStringLayoutManager', 'messageString', '<Twitch.MessageString>Sg'),
     ('_TtC6Twitch29ChatReplayTableViewController', 'displayedComments', 'Say<9TwitchKit12VideoCommentV>G'),
+    ('_TtC6Twitch18MessageStringLayer', 'textLayer', 'So7CALayerC'),
+    ('_TtC6Twitch18MessageStringLayer', 'lastLayout', '<Twitch.MessageStringLayer.?.LayoutOperation>Sg'),
     ('_TtC6Twitch18MessageStringLayer', 'messageString', '<Twitch.MessageString>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'senderIdentity', '<10TwitchCore8IdentityV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'date', '<10Foundation4DateV>Sg'),
@@ -109,6 +111,10 @@ LAYOUTS = [  # (image, type name, all its fields, as 'name : type'); hasKnownCha
     ('TwitchKit', '<TwitchKit.VideoComment>', ['identifier : <TwitchKit.VideoComment.Identifier>',  # must stay first
         'commenter : <TwitchKit.VideoComment.Commenter>', 'createdAt : <10Foundation4DateV>', 'contentOffset : Sd',
         'state : <TwitchKit.VideoComment.State>', 'message : <TwitchKit.VideoComment.Message>']),
+    ('Twitch', '<Twitch.MessageStringLayer.?.LayoutOperation>', ['parameters : <Twitch.MessageStringLayer.?.LayoutOperation.Parameters>',
+        'task : ScTy<Twitch.MessageStringLayer.?.LayoutOperation.Result><_$ss5ErrorMp>_pG']),
+    ('Twitch', '<Twitch.MessageStringLayer.?.LayoutOperation.Parameters>', ['messageString : <Twitch.MessageString>Sg',
+        'bounds : <__C.CGRect>', 'contentInsets : <__C.UIEdgeInsets>', 'maximumNumberOfLines : Si', 'maximumMessageSize : <__C.CGSize>']),
     ('TwitchCore', '<TwitchCore.Identity>', ['id : <s6UInt32V>', 'name : SS', 'rawDisplayName : SSSg', 'displayName : SS']),
 ]
 STRINGS = {
@@ -131,7 +137,7 @@ QUERIES = {
 OPTIONAL_QUERIES = {'TwitchGraphQLAPI': ['query TheaterPortalPreload']}
 SYSTEM = re.compile(r'(__)?(NS|UI|CA)[A-Z]')
 # Hooked methods that a class only inherits from UIKit, which isn't in the checked images
-INHERITED = {'-didMoveToWindow', '-reloadData', '-layoutSubviews'}
+INHERITED = {'-didMoveToWindow', '-reloadData', '-layoutSubviews', '-hitTest:withEvent:'}
 CLASS_LOOKUP = r'(?:objc_getClass|NSClassFromString)\(\s*@?"([\w.]+)"\s*\)'
 
 
