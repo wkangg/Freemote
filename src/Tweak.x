@@ -2,6 +2,7 @@
 #import "Chat/FMChannelPoints.h"
 #import "Chat/FMRecentMessages.h"
 #import "Emotes/FMEmoteManager.h"
+#import "Emotes/FMSharedAnimations.h"
 #import "Emotes/FMReactNativePatch.h"
 #import "FMUtilities.h"
 #import "Log/FMLog.h"
@@ -33,6 +34,7 @@
 
 static Class EmoteToken, TextToken, MessagesReceived;
 static FMEmoteManager *emoteManager;
+static BOOL sharedAnimations;
 static dispatch_queue_t emoteQueue;
 
 // freemote_<emote ID>, then _<width per 100 of height> for an emote that isn't square: the React Native screen's chat
@@ -514,7 +516,7 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
         };
         BOOL foundEmote = splitTextAtEmotes(text, nameRegistry, afterEmote, addText, ^(NSString *name, NSString *emoteID) {
             // Keep VOD stills separate from live GIFs in Twitch's image cache. Registry lookups ignore suffixes.
-            if(nameRegistry[name].stillImageURL)
+            if(!sharedAnimations && nameRegistry[name].stillImageURL)
                 emoteID = [emoteID stringByAppendingString:FMStillSuffix];
             NSUInteger nameLength = codePointCount(name);
             // Apollo caches EmbeddedEmotes by ID, so it includes the position: with just the emote ID, every use of
@@ -2552,6 +2554,7 @@ static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tok
 
 %ctor {
     FMRegisterDefaults();
+    sharedAnimations = [NSUserDefaults.standardUserDefaults boolForKey:FMSharedAnimationsKey] && FMInstallSharedAnimations();
     FMLog("--- launch: Freemote %s, Twitch %@, %@", FREEMOTE_VERSION, NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], NSProcessInfo.processInfo.operatingSystemVersionString);
     emoteManager = [[FMEmoteManager alloc] init];
     hookEmoteSizes();

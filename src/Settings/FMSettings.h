@@ -6,6 +6,7 @@
 extern NSString *const FMBTTVEnabledKey;
 extern NSString *const FMFFZEnabledKey;
 extern NSString *const FMSevenTVEnabledKey;
+extern NSString *const FMSharedAnimationsKey;
 extern NSString *const FMKeepDeletedMessagesKey;
 extern NSString *const FMChatHistoryKey;
 extern NSString *const FMClaimChannelPointsKey;

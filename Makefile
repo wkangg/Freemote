@@ -28,7 +28,7 @@ endif
 
 Freemote_FILES = $(wildcard src/*.x src/*/*.x src/*.m src/*/*.m)
 Freemote_CFLAGS = -fobjc-arc -Isrc -DFREEMOTE_VERSION='"$(PACKAGE_VERSION)"'
-Freemote_FRAMEWORKS = UIKit
+Freemote_FRAMEWORKS = UIKit QuartzCore
 Freemote_LOGOS_DEFAULT_GENERATOR = internal
 ifeq ($(SIDELOADED),1)
   CODESIGN_IPA = 0
