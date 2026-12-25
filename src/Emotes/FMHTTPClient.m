@@ -33,11 +33,11 @@
 }
 
 - (id)ffzRoomForChannelID:(NSString *)channelID {
-    return [self getJSON:[NSURL URLWithString:[@"https://api.frankerfacez.com/v1/room/id/" stringByAppendingString:channelID]]];
+    return [self fetchJSON:[NSURL URLWithString:[@"https://api.frankerfacez.com/v1/room/id/" stringByAppendingString:channelID]] save:NO];
 }
 
 - (id)ffzGlobalSets {
-    return [self getJSON:[NSURL URLWithString:@"https://api.frankerfacez.com/v1/set/global"]];
+    return [self fetchJSON:[NSURL URLWithString:@"https://api.frankerfacez.com/v1/set/global"] save:NO];
 }
 
 - (NSString *)ownerIDForVideoID:(NSString *)videoID {
@@ -103,7 +103,7 @@ static NSURL *savedResponseURL(NSURL *url) {
     __block id result;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        result = [self fetchJSON:url];
+        result = [self fetchJSON:url save:YES];
         dispatch_semaphore_signal(done);
     });
     BOOL late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, FMSavedResponseDelay * NSEC_PER_SEC)) != 0;
@@ -131,19 +131,7 @@ static NSURL *savedResponseURL(NSURL *url) {
     handler(result);
 }
 
-// Just the first answer
-- (id)getJSON:(NSURL *)url {
-    __block id json;
-    __block BOOL answered = NO;
-    [self getJSON:url handler:^(id response) {
-        if(!answered)
-            json = response;
-        answered = YES;
-    }];
-    return json;
-}
-
-- (id)fetchJSON:(NSURL *)url {
+- (id)fetchJSON:(NSURL *)url save:(BOOL)save {
     NSDate *start = [NSDate date];
     __block NSData *data;
     __block NSInteger status = 0;
@@ -171,6 +159,8 @@ static NSURL *savedResponseURL(NSURL *url) {
         return nil;
     }
     FMLog("Fetched %@ in %.1fs (%lu bytes)", url, duration, (unsigned long)data.length);
+    if(!save)
+        return result;
     NSURL *file = savedResponseURL(url);
     [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
     if(![data writeToURL:file options:NSDataWritingAtomic error:&parseError])
