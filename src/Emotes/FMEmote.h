@@ -9,7 +9,6 @@ typedef enum {
 @property (nonatomic, strong) NSString *emoteID;
 @property (nonatomic, strong) NSURL *image1x;
 @property (nonatomic, strong) NSURL *image2x;
-@property (nonatomic, strong) NSURL *stillImageURL;
 @property (nonatomic, strong) NSURL *pageURL; // the emote's page on its provider's site
 @property (nonatomic, strong) NSString *ownerName; // who uploaded it, if the API says
 @property (assign) BOOL isAnimated;

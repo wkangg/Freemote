@@ -5,7 +5,6 @@
 NSString *const FMBTTVEnabledKey = @"FreemoteBTTVEnabled";
 NSString *const FMFFZEnabledKey = @"FreemoteFFZEnabled";
 NSString *const FMSevenTVEnabledKey = @"FreemoteSevenTVEnabled";
-NSString *const FMSharedAnimationsKey = @"FreemoteSharedAnimations";
 NSString *const FMKeepDeletedMessagesKey = @"FreemoteKeepDeletedMessages";
 NSString *const FMChatHistoryKey = @"FreemoteChatHistory";
 NSString *const FMClaimChannelPointsKey = @"FreemoteClaimChannelPoints";
@@ -16,7 +15,6 @@ void FMRegisterDefaults(void) {
         FMBTTVEnabledKey: @YES,
         FMFFZEnabledKey: @YES,
         FMSevenTVEnabledKey: @YES,
-        FMSharedAnimationsKey: @YES,
         FMKeepDeletedMessagesKey: @YES,
         FMChatHistoryKey: @YES,
         FMClaimChannelPointsKey: @YES,
@@ -32,8 +30,7 @@ void FMRegisterDefaults(void) {
     [super viewDidLoad];
     self.title = @"Freemote";
     _sections = @[
-        @[@[@"BTTV Emotes", FMBTTVEnabledKey], @[@"FFZ Emotes", FMFFZEnabledKey], @[@"7TV Emotes", FMSevenTVEnabledKey],
-          @[@"Share Chat Animations", FMSharedAnimationsKey]],
+        @[@[@"BTTV Emotes", FMBTTVEnabledKey], @[@"FFZ Emotes", FMFFZEnabledKey], @[@"7TV Emotes", FMSevenTVEnabledKey]],
         @[@[@"Keep Deleted Messages", FMKeepDeletedMessagesKey]],
         @[@[@"Chat History", FMChatHistoryKey]],
         @[@[@"Claim Channel Points Bonus", FMClaimChannelPointsKey]],
@@ -68,7 +65,7 @@ void FMRegisterDefaults(void) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if(section == 0)
-        return @"Share Chat Animations synchronizes repeated GIFs in native chat. Turn it off and restart Twitch to use still 7TV emotes in VODs.";
+        return @"Emotes from each provider, global and per channel.";
     if(section == 1)
         return @"Messages deleted by a moderator, or from a user who was timed out or banned, stay in chat, dimmed, including ones in the chat history. Chat also stays when a moderator clears it.";
     if(section == 2)

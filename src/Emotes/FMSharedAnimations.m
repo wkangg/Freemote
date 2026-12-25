@@ -246,7 +246,7 @@ static void refreshChatLayer(id proxy, SEL selector, CADisplayLink *link) {
     originalRefresh(proxy, selector, link);
 }
 
-BOOL FMInstallSharedAnimations(void) {
+void FMInstallSharedAnimations(void) {
     Class layer = objc_getClass("_TtC6Twitch28AnimatedImageAttachmentLayer");
     Class proxy = objc_getClass("_TtC6TwitchP33_C726B627434B8E7F95DF96D5670C42A916DisplayLinkProxy");
     gifClass = objc_getClass("FLAnimatedImage");
@@ -261,8 +261,8 @@ BOOL FMInstallSharedAnimations(void) {
        || ![gifClass instancesRespondToSelector:@selector(loopCount)] || ![gifClass instancesRespondToSelector:@selector(frameCount)]
        || ![gifClass instancesRespondToSelector:@selector(imageLazilyCachedAtIndex:)]
        || ![gifClass instancesRespondToSelector:@selector(delayTimesForIndexes)]) {
-        FMLog("Shared chat GIF hooks unavailable, using VOD stills");
-        return NO;
+        FMLog("Shared chat GIF hooks unavailable, using Twitch's own GIF playback");
+        return;
     }
     playbacks = [NSCache new];
     playbacks.countLimit = 16;
@@ -272,5 +272,4 @@ BOOL FMInstallSharedAnimations(void) {
     originalDisplay = (void *)method_setImplementation(display, (IMP)displayChatLayer);
     originalRefresh = (void *)method_setImplementation(refresh, (IMP)refreshChatLayer);
     FMLog("Installed shared chat GIF hooks");
-    return YES;
 }

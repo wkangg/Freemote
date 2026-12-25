@@ -14,7 +14,6 @@
 
 // Emote tokens we inject get this ID prefix, so their image requests can be recognized and redirected
 #define FMEmoteIDPrefix @"freemote_"
-#define FMStillSuffix @"_still"
 
 // Any number: the React Native segment our JS patch runs as
 #define FMReactNativeSegmentID 0x46524D
@@ -38,7 +37,6 @@
 
 static Class EmoteToken, TextToken, MessagesReceived;
 static FMEmoteManager *emoteManager;
-static BOOL sharedAnimations;
 static dispatch_queue_t emoteQueue;
 
 // freemote_<emote ID>, then _<width per 100 of height> for an emote that isn't square: the React Native screen's chat
@@ -240,13 +238,6 @@ static NSURL *rewriteEmoteURL(NSURL *url) {
 
     NSString *freemoteID = [path substringFromIndex:prefixRange.location + 1].pathComponents.firstObject;
     NSString *emoteID = emoteIDFromFreemoteID(freemoteID);
-    if([freemoteID hasSuffix:FMStillSuffix]) {
-        NSURL *still = emoteManager.emoteRegistry[emoteID].stillImageURL;
-        if(still) {
-            FMLogFirst(5, "VOD chat using still image %@", still);
-            return still;
-        }
-    }
     NSURL *imageURL = [emoteManager imageURLForEmoteID:emoteID];
     if(!imageURL)
         FMLogFirst(10, "No image for emote %@ (%@)", emoteID, url);
@@ -519,9 +510,6 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
             afterEmote = NO;
         };
         BOOL foundEmote = splitTextAtEmotes(text, nameRegistry, afterEmote, addText, ^(NSString *name, NSString *emoteID) {
-            // Keep VOD stills separate from live GIFs in Twitch's image cache. Registry lookups ignore suffixes.
-            if(!sharedAnimations && nameRegistry[name].stillImageURL)
-                emoteID = [emoteID stringByAppendingString:FMStillSuffix];
             NSUInteger nameLength = codePointCount(name);
             // Apollo caches EmbeddedEmotes by ID, so it includes the position: with just the emote ID, every use of
             // the emote would share the from/to of whichever comment loaded last
@@ -2738,7 +2726,7 @@ static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tok
 
 %ctor {
     FMRegisterDefaults();
-    sharedAnimations = [NSUserDefaults.standardUserDefaults boolForKey:FMSharedAnimationsKey] && FMInstallSharedAnimations();
+    FMInstallSharedAnimations();
     FMLog("--- launch: Freemote %s, Twitch %@, %@", FREEMOTE_VERSION, NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], NSProcessInfo.processInfo.operatingSystemVersionString);
     emoteManager = [[FMEmoteManager alloc] init];
     hookEmoteSizes();

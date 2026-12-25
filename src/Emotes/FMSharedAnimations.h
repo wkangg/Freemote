@@ -1,3 +1,4 @@
 #import <Foundation/Foundation.h>
 
-BOOL FMInstallSharedAnimations(void);
+// Copies of a GIF in native chat share one decoder and timeline. If Twitch changed, its own playback is left alone.
+void FMInstallSharedAnimations(void);
