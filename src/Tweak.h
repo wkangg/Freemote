@@ -78,6 +78,12 @@
 @property (nonatomic, assign) CGFloat freemote_undimmedAlpha; // %property: its alpha before it was dimmed
 @end
 
+@interface ThemeableTableView : UITableView
+@property (nonatomic, strong) NSOrderedSet *freemote_commentIDs; // %property: the VOD chat comments it shows
+@property (nonatomic, strong) NSNumber *freemote_reloading; // %property: a BOOL, a full reload isn't laid out yet
+@property (nonatomic, strong) UIView *freemote_cover; // %property: a picture of the old rows, shown until new ones are ready
+@end
+
 // SocketRocket, which React Native's WebSocket module uses
 @interface SRWebSocket : NSObject
 @property (readonly) NSURL *url;

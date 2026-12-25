@@ -2,17 +2,18 @@
 #import "Chat/FMChannelPoints.h"
 #import "Chat/FMRecentMessages.h"
 #import "Emotes/FMEmoteManager.h"
+#import "Emotes/FMSharedAnimations.h"
 #import "Emotes/FMReactNativePatch.h"
 #import "FMUtilities.h"
 #import "Log/FMLog.h"
 #import "Settings/FMSettings.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <mach/mach.h>
 #import <dlfcn.h>
 
 // Emote tokens we inject get this ID prefix, so their image requests can be recognized and redirected
 #define FMEmoteIDPrefix @"freemote_"
-#define FMStillSuffix @"_still"
 
 // Any number: the React Native segment our JS patch runs as
 #define FMReactNativeSegmentID 0x46524D
@@ -26,6 +27,9 @@
 // How long the React Native emote picker's emote sets wait for the channel's emotes when other queries were batched
 // into the same request (they wait too). On their own they wait FMHistoryEmoteTimeout.
 #define FMBatchedEmoteSetsTimeout 1.5
+
+// How long VOD chat keeps showing its old rows while new ones are laid out
+#define FMReplayCoverTimeout 0.75
 
 // How long the React Native screen's chat history waits for the channel's recent messages (see FMRecentMessages.h).
 // Twitch can batch other queries into the same request, which wait with it, so then it's FMBatchedEmoteSetsTimeout.
@@ -234,13 +238,6 @@ static NSURL *rewriteEmoteURL(NSURL *url) {
 
     NSString *freemoteID = [path substringFromIndex:prefixRange.location + 1].pathComponents.firstObject;
     NSString *emoteID = emoteIDFromFreemoteID(freemoteID);
-    if([freemoteID hasSuffix:FMStillSuffix]) {
-        NSURL *still = emoteManager.emoteRegistry[emoteID].stillImageURL;
-        if(still) {
-            FMLogFirst(5, "VOD chat using still image %@", still);
-            return still;
-        }
-    }
     NSURL *imageURL = [emoteManager imageURLForEmoteID:emoteID];
     if(!imageURL)
         FMLogFirst(10, "No image for emote %@ (%@)", emoteID, url);
@@ -513,9 +510,6 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
             afterEmote = NO;
         };
         BOOL foundEmote = splitTextAtEmotes(text, nameRegistry, afterEmote, addText, ^(NSString *name, NSString *emoteID) {
-            // Keep VOD stills separate from live GIFs in Twitch's image cache. Registry lookups ignore suffixes.
-            if(nameRegistry[name].stillImageURL)
-                emoteID = [emoteID stringByAppendingString:FMStillSuffix];
             NSUInteger nameLength = codePointCount(name);
             // Apollo caches EmbeddedEmotes by ID, so it includes the position: with just the emote ID, every use of
             // the emote would share the from/to of whichever comment loaded last
@@ -2101,6 +2095,186 @@ static void dimIfDeleted(MessageStringView *view) {
 
 %end
 
+// The IDs of the comments a ChatReplayTableViewController shows, in order, or nil if they can't be read. displayedComments
+// is a Swift [VideoComment]: one reference to storage with the count at 16 and the elements from 32, rounded up to their
+// alignment. The stride (72) and alignment mask (80) are in the type's value witness table, just before its metadata. A
+// comment starts with its identifier, a struct of one String.
+static NSOrderedSet<NSString *> *replayCommentIDs(id controller) {
+    static const uint8_t *witnesses;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const uint8_t *const *(*metadata)(uintptr_t) = (const uint8_t *const *(*)(uintptr_t))dlsym(RTLD_DEFAULT, "$s9TwitchKit12VideoCommentVMa");
+        if(metadata)
+            witnesses = metadata(0)[-1];
+        else
+            FMLog("VideoComment changed, reloading VOD chat as Twitch does");
+    });
+    const uint8_t *field = ivarAddress(controller, "displayedComments");
+    uint64_t reference = field ? *(const uint64_t *)field : 0;
+    if(!witnesses || reference < FMLeastValidPointer || reference >> 62)
+        return nil;
+    const uint8_t *storage = (const uint8_t *)(uintptr_t)reference;
+    NSUInteger count = *(const NSUInteger *)(storage + 16), stride = *(const NSUInteger *)(witnesses + 72), mask = witnesses[80];
+    if(count > 10000) // Twitch keeps 250
+        return nil;
+    NSMutableOrderedSet<NSString *> *commentIDs = [NSMutableOrderedSet orderedSetWithCapacity:count];
+    for(NSUInteger i = 0; i < count; i++) {
+        NSString *commentID = swiftString(storage + ((32 + mask) & ~mask) + i * stride);
+        if(!commentID.length)
+            return nil;
+        [commentIDs addObject:commentID];
+    }
+    return commentIDs.count == count ? commentIDs : nil;
+}
+
+// Whether every message in a layer tree is showing its text, laid out for the size it has now. Twitch hides a message's text
+// while it lays it out in the background, and does so twice for a new row: first for the cell's initial height (cut off
+// with "..."), then for its real one. lastLayout starts with the message, then the bounds it was laid out for.
+static BOOL messagesAreShown(CALayer *layer) {
+    if([layer isKindOfClass:MessageStringLayerClass]) {
+        CALayer *textLayer = swiftIvar(layer, "textLayer");
+        const uint8_t *layout = ivarAddress(layer, "lastLayout");
+        if(!textLayer || !layout)
+            return YES; // Twitch changed: don't wait
+        CGRect bounds;
+        memcpy(&bounds, layout + 8, sizeof(bounds));
+        return !textLayer.hidden && CGSizeEqualToSize(bounds.size, layer.bounds.size);
+    }
+    for(CALayer *sublayer in layer.sublayers) {
+        if(!messagesAreShown(sublayer))
+            return NO;
+    }
+    return YES;
+}
+
+// Uncovers the table once its new rows show their text, or it's scrolled, moved or out of time
+static void uncoverWhenShown(ThemeableTableView *table, CFTimeInterval start) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 60), dispatch_get_main_queue(), ^{
+        UIView *cover = table.freemote_cover;
+        CFTimeInterval waited = CACurrentMediaTime() - start;
+        BOOL shown = YES;
+        for(UITableViewCell *cell in table.visibleCells)
+            shown = shown && messagesAreShown(cell.layer);
+        if(!shown && waited < FMReplayCoverTimeout && table.window && cover.superview == table.superview &&
+            CGRectEqualToRect(cover.frame, table.frame) && !table.tracking && !table.dragging && !table.decelerating) {
+            uncoverWhenShown(table, start);
+            return;
+        }
+        FMLogFirst(40, "VOD chat rows %s after %.0f ms", shown ? "shown" : "not shown yet", waited * 1000);
+        table.alpha = 1;
+        [cover removeFromSuperview];
+        table.freemote_cover = nil;
+    });
+}
+
+// Keeps a picture of the table as it is now over it until the rows about to be added show their text, so they don't appear
+// blank first. Cells are see-through, so the table is transparent meanwhile (hitTest: below keeps it scrollable).
+static void coverReplayTable(ThemeableTableView *table) {
+    if(table.freemote_cover || table.alpha < 1 || !table.superview || table.tracking || table.dragging || table.decelerating)
+        return;
+    UIView *cover = [table snapshotViewAfterScreenUpdates:NO];
+    if(!cover)
+        return;
+    cover.frame = table.frame;
+    cover.userInteractionEnabled = NO;
+    [table.superview insertSubview:cover aboveSubview:table];
+    table.alpha = 0;
+    table.freemote_cover = cover;
+    uncoverWhenShown(table, CACurrentMediaTime());
+}
+
+// Adds and removes just the rows that changed. NO if the table needs a full reload: nothing was added (so whatever changed
+// can affect every row), nothing was kept, or the table's rows aren't the ones in `shown`.
+static BOOL updateReplayRows(ThemeableTableView *table, NSOrderedSet<NSString *> *shown, NSOrderedSet<NSString *> *commentIDs) {
+    id<UITableViewDataSource> source = table.dataSource;
+    if(!shown || !commentIDs || !table.window)
+        return NO;
+    NSMutableOrderedSet<NSString *> *kept = [shown mutableCopy], *keptNow = [commentIDs mutableCopy];
+    [kept intersectOrderedSet:commentIDs];
+    [keptNow intersectOrderedSet:shown];
+    if(!kept.count || kept.count == commentIDs.count || ![kept isEqualToOrderedSet:keptNow])
+        return NO;
+
+    // One section has the comments. UIKit throws if any row count doesn't add up.
+    NSInteger sections = [source numberOfSectionsInTableView:table], comments = NSNotFound;
+    if(sections != table.numberOfSections)
+        return NO;
+    for(NSInteger section = 0; section < sections; section++) {
+        NSUInteger before = [table numberOfRowsInSection:section], after = [source tableView:table numberOfRowsInSection:section];
+        if(comments == NSNotFound && before == shown.count && after == commentIDs.count)
+            comments = section;
+        else if(before != after)
+            return NO;
+    }
+    if(comments == NSNotFound)
+        return NO;
+
+    NSMutableArray<NSIndexPath *> *removed = [NSMutableArray array], *added = [NSMutableArray array];
+    [shown enumerateObjectsUsingBlock:^(NSString *commentID, NSUInteger row, BOOL *stop) {
+        if(![kept containsObject:commentID])
+            [removed addObject:[NSIndexPath indexPathForRow:row inSection:comments]];
+    }];
+    [commentIDs enumerateObjectsUsingBlock:^(NSString *commentID, NSUInteger row, BOOL *stop) {
+        if(![kept containsObject:commentID])
+            [added addObject:[NSIndexPath indexPathForRow:row inSection:comments]];
+    }];
+    CFTimeInterval start = CACurrentMediaTime();
+    __block CFTimeInterval covered;
+    [UIView performWithoutAnimation:^{
+        coverReplayTable(table);
+        covered = CACurrentMediaTime();
+        [table performBatchUpdates:^{
+            [table deleteRowsAtIndexPaths:removed withRowAnimation:UITableViewRowAnimationNone];
+            [table insertRowsAtIndexPaths:added withRowAnimation:UITableViewRowAnimationNone];
+        } completion:nil];
+    }];
+    FMLogFirst(40, "VOD chat rows: added %lu, removed %lu, kept %lu (picture %.1f ms, update %.1f ms)", (unsigned long)added.count, (unsigned long)removed.count,
+        (unsigned long)kept.count, (covered - start) * 1000, (CACurrentMediaTime() - covered) * 1000);
+    return YES;
+}
+
+// Twitch reloads the whole VOD chat table whenever comments come in, about once a second. Every visible row then hides its
+// text, throws away its emote layers and lays out again in the background, so all of chat blinks, longest with many GIFs.
+%hook ThemeableTableView
+
+%property (nonatomic, strong) NSOrderedSet *freemote_commentIDs;
+%property (nonatomic, strong) NSNumber *freemote_reloading;
+%property (nonatomic, strong) UIView *freemote_cover;
+
+- (void)reloadData {
+    ThemeableTableView *table = self;
+    Class replay = objc_getClass("_TtC6Twitch29ChatReplayTableViewController");
+    if(!replay || ![table.dataSource isKindOfClass:replay]) {
+        %orig;
+        return;
+    }
+    NSOrderedSet *shown = [self freemote_commentIDs], *commentIDs = replayCommentIDs(table.dataSource);
+    // Set first: if UIKit reloads the table during the update, nothing is new and it's a full reload
+    [self setFreemote_commentIDs:commentIDs];
+    // Until a full reload is laid out, the rows on screen aren't the ones in `shown`
+    if([[self freemote_reloading] boolValue] || !updateReplayRows(table, shown, commentIDs)) {
+        [self setFreemote_reloading:@YES];
+        FMLogFirst(10, "VOD chat reloaded: %lu comments, then %lu", (unsigned long)shown.count, (unsigned long)commentIDs.count);
+        %orig;
+    }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    if([[self freemote_reloading] boolValue])
+        [self setFreemote_reloading:@NO];
+}
+
+// While covered, the rows have already moved under the picture, so a tap on a row's menu button could open the menu (jump,
+// block, report) of someone else's comment. Scrolling still works, though UIKit skips transparent views.
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if([self freemote_cover])
+        return [self pointInside:point withEvent:event] ? self : nil;
+    return %orig;
+}
+
+%end
+
 static void joinedChannel(id channelID);
 
 %group KMPConnectionManager
@@ -2552,6 +2726,7 @@ static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tok
 
 %ctor {
     FMRegisterDefaults();
+    FMInstallSharedAnimations();
     FMLog("--- launch: Freemote %s, Twitch %@, %@", FREEMOTE_VERSION, NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], NSProcessInfo.processInfo.operatingSystemVersionString);
     emoteManager = [[FMEmoteManager alloc] init];
     hookEmoteSizes();
@@ -2573,5 +2748,5 @@ static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tok
     moderatedChannels = [[NSMutableSet alloc] init];
     MessageStringViewClass = objc_getClass("_TtC6Twitch17MessageStringView");
     MessageStringLayerClass = objc_getClass("_TtC6Twitch18MessageStringLayer");
-    %init(MessageStringView = MessageStringViewClass, ChannelSettingsRepository = objc_getClass("_TtCC6Twitch17TwitchChatManager25ChannelSettingsRepository"), BitsConfigRepository = objc_getClass("_TtCC6Twitch17TwitchChatManager20BitsConfigRepository"), ApolloURLSessionClient = objc_getClass("_TtC6Apollo16URLSessionClient"), TKURLSessionClient = objc_getClass("_TtC9TwitchKit18TKURLSessionClient"), EmoteCardTitleView = objc_getClass("_TtC6Twitch18EmoteCardTitleView"), AccountMenuViewController = objc_getClass("_TtC6Twitch25AccountMenuViewController"), NSURLSessionWebSocketTask = objc_getClass("__NSURLSessionWebSocketTask") ?: [NSURLSessionWebSocketTask class]);
+    %init(MessageStringView = MessageStringViewClass, ThemeableTableView = objc_getClass("_TtC12TwitchCoreUI18ThemeableTableView"), ChannelSettingsRepository = objc_getClass("_TtCC6Twitch17TwitchChatManager25ChannelSettingsRepository"), BitsConfigRepository = objc_getClass("_TtCC6Twitch17TwitchChatManager20BitsConfigRepository"), ApolloURLSessionClient = objc_getClass("_TtC6Apollo16URLSessionClient"), TKURLSessionClient = objc_getClass("_TtC9TwitchKit18TKURLSessionClient"), EmoteCardTitleView = objc_getClass("_TtC6Twitch18EmoteCardTitleView"), AccountMenuViewController = objc_getClass("_TtC6Twitch25AccountMenuViewController"), NSURLSessionWebSocketTask = objc_getClass("__NSURLSessionWebSocketTask") ?: [NSURLSessionWebSocketTask class]);
 }

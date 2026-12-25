@@ -29,12 +29,15 @@ import vtable
 
 REPO = os.path.dirname(TOOLS)
 HERMES_MAGIC = struct.pack('<Q', 0x1F1903C103BC1FC6)  # then the version, a 20-byte hash and the file length
-IMAGES = ['Twitch', 'TwitchKit', 'TwitchCore', 'React', 'ReactNativeDependencies', 'KMPMobileChat', 'Apollo_']
+IMAGES = ['Twitch', 'TwitchKit', 'TwitchCore', 'React', 'ReactNativeDependencies', 'KMPMobileChat', 'Apollo_', 'FLAnimatedImage_']
 HOLDER = 'KMPMCKotlinSelectorsHolder'
 
 # Members Freemote reads or calls that aren't hooked methods, so the source parse can't find them: '-sel', '+sel',
 # '.ivar'. Keep in sync with src/.
 MEMBERS = {
+    '_TtC6Twitch28AnimatedImageAttachmentLayer': ['-displayLayer:', '.animatedImage', '.displayLink', '.shouldAnimate'],
+    '_TtC6TwitchP33_C726B627434B8E7F95DF96D5670C42A916DisplayLinkProxy': ['-displayDidRefresh:'],
+    'FLAnimatedImage': ['-data', '-size', '-frameCount', '-loopCount', '-delayTimesForIndexes', '-imageLazilyCachedAtIndex:'],
     '_TtC6Twitch34ConfigurableAccessoryTableViewCell': ['-initWithStyle:reuseIdentifier:', '-configureWithTitle:',
         '.useDefaultBackgroundColor', '.customImageView'],
     '_TtC6Twitch18EmoteCardTitleView': ['.$__lazy_storage_$_titleTextView', '.$__lazy_storage_$_subtitleLabel',
@@ -56,9 +59,11 @@ MEMBERS = {
     '_TtC6Twitch13MessageString': ['-fontAtCharacterIndex:', '.emoteLocationsMap'],
     '_TtC6Twitch17ChatMessageString': ['.chatMessage'],
     '_TtC6Twitch26MessageStringLayoutManager': ['.messageString'],
-    '_TtC6Twitch18MessageStringLayer': ['.messageString'],
+    '_TtC6Twitch18MessageStringLayer': ['.messageString', '.textLayer', '.lastLayout'],
     '_TtC9TwitchKit13TWChatMessage': ['.messageID', '.senderIdentity', '.date', '.badges', '.color'],
     '_TtC9TwitchKit19TWMessageEmoteToken': ['-emoteId'],
+    '_TtC6Twitch29ChatReplayTableViewController': ['.displayedComments', '-numberOfSectionsInTableView:',
+        '-tableView:numberOfRowsInSection:'],
 }
 # %hook names whose class src/ only knows at runtime. The KMP chat connection manager has no ObjC name (Tweak.x hooks
 # whatever class the factory returns), so its selectors are checked on the K/N holder, which lists every exported one.
@@ -71,9 +76,12 @@ LEGACY = {
     '_TtC6Twitch17ChatMessageString': ['-sizeOfImageAttachmentAtCharacterIndex:', '-chatMessage'],
     '_TtC9TwitchKit13TWChatMessage': ['-messageID', '-senderId', '-date'],
 }
-# Swift stored properties Tweak.x reads by layout: (class, field, expected mangled type), looked up on the class and its
+# Swift stored properties Freemote reads by layout: (class, field, expected mangled type), looked up on the class and its
 # superclasses. Class references (optional or not) are read with object_getIvar (swiftIvar); the rest as raw memory.
 FIELDS = [
+    ('_TtC6Twitch18AnimatedImageLayer', 'animatedImage', 'So15FLAnimatedImageCSg'),
+    ('_TtC6Twitch18AnimatedImageLayer', 'displayLink', 'So13CADisplayLinkCSg'),
+    ('_TtC6Twitch18AnimatedImageLayer', 'shouldAnimate', 'Sb'),
     ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'useDefaultBackgroundColor', 'Sb'),
     ('_TtC6Twitch34ConfigurableAccessoryTableViewCell', 'customImageView', '<TwitchCoreUI.TwitchImageView>'),
     ('_TtC6Twitch18EmoteCardTitleView', '$__lazy_storage_$_titleTextView', 'So10UITextViewCSg'),
@@ -82,6 +90,9 @@ FIELDS = [
     ('_TtC6Twitch13MessageString', 'emoteLocationsMap', 'SDySi<9TwitchKit19TWMessageEmoteTokenC>G'),
     ('_TtC6Twitch17ChatMessageString', 'chatMessage', '<9TwitchKit13TWChatMessageC>'),
     ('_TtC6Twitch26MessageStringLayoutManager', 'messageString', '<Twitch.MessageString>Sg'),
+    ('_TtC6Twitch29ChatReplayTableViewController', 'displayedComments', 'Say<9TwitchKit12VideoCommentV>G'),
+    ('_TtC6Twitch18MessageStringLayer', 'textLayer', 'So7CALayerC'),
+    ('_TtC6Twitch18MessageStringLayer', 'lastLayout', '<Twitch.MessageStringLayer.?.LayoutOperation>Sg'),
     ('_TtC6Twitch18MessageStringLayer', 'messageString', '<Twitch.MessageString>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'senderIdentity', '<10TwitchCore8IdentityV>Sg'),
     ('_TtC9TwitchKit13TWChatMessage', 'date', '<10Foundation4DateV>Sg'),
@@ -96,6 +107,14 @@ IVAR_SIZES = {'senderIdentity': 56, 'messageID': 17}
 GAPS = [('senderIdentity', 'badges', 56), ('date', 'messageID', 16), ('messageID', 'color', 24)]
 LAYOUTS = [  # (image, type name, all its fields, as 'name : type'); hasKnownChatMessageLayout relies on their sizes
     ('TwitchKit', '<TwitchKit.TWChatMessage.MessageID>', ['live : SS', 'whisper : SS']),
+    ('TwitchKit', '<TwitchKit.VideoComment.Identifier>', ['rawValue : SS']),
+    ('TwitchKit', '<TwitchKit.VideoComment>', ['identifier : <TwitchKit.VideoComment.Identifier>',  # must stay first
+        'commenter : <TwitchKit.VideoComment.Commenter>', 'createdAt : <10Foundation4DateV>', 'contentOffset : Sd',
+        'state : <TwitchKit.VideoComment.State>', 'message : <TwitchKit.VideoComment.Message>']),
+    ('Twitch', '<Twitch.MessageStringLayer.?.LayoutOperation>', ['parameters : <Twitch.MessageStringLayer.?.LayoutOperation.Parameters>',
+        'task : ScTy<Twitch.MessageStringLayer.?.LayoutOperation.Result><_$ss5ErrorMp>_pG']),
+    ('Twitch', '<Twitch.MessageStringLayer.?.LayoutOperation.Parameters>', ['messageString : <Twitch.MessageString>Sg',
+        'bounds : <__C.CGRect>', 'contentInsets : <__C.UIEdgeInsets>', 'maximumNumberOfLines : Si', 'maximumMessageSize : <__C.CGSize>']),
     ('TwitchCore', '<TwitchCore.Identity>', ['id : <s6UInt32V>', 'name : SS', 'rawDisplayName : SSSg', 'displayName : SS']),
 ]
 STRINGS = {
@@ -107,7 +126,7 @@ STRINGS = {
         b'historyMessageCount', b'pausedWindow', b'createStore', b'cloneElement', b'nativeLoggingHook',
         b'RN$registerCallableModule', b'irc-ws.chat.twitch.tv', b'chat-emote-', b'chat-emote-wrapper-'],
 }
-EXPORTS = {'React': ['_RCTGetLogFunction', '_RCTSetLogFunction']}  # dlsym'd by Tweak.x
+EXPORTS = {'React': ['_RCTGetLogFunction', '_RCTSetLogFunction'], 'TwitchKit': ['_$s9TwitchKit12VideoCommentVMa']}  # dlsym'd by Tweak.x
 # GQL documents Freemote rewrites, answers or sends, with the fragments they spread (added automatically)
 QUERIES = {
     'TwitchGraphQLAPI': ['query ChatHistory', 'query EmoteCard', 'query VideoCommentsByContentOffset',
@@ -118,7 +137,7 @@ QUERIES = {
 OPTIONAL_QUERIES = {'TwitchGraphQLAPI': ['query TheaterPortalPreload']}
 SYSTEM = re.compile(r'(__)?(NS|UI|CA)[A-Z]')
 # Hooked methods that a class only inherits from UIKit, which isn't in the checked images
-INHERITED = {'-didMoveToWindow'}
+INHERITED = {'-didMoveToWindow', '-reloadData', '-layoutSubviews', '-hitTest:withEvent:'}
 CLASS_LOOKUP = r'(?:objc_getClass|NSClassFromString)\(\s*@?"([\w.]+)"\s*\)'
 
 
