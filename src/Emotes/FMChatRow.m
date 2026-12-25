@@ -60,6 +60,22 @@ static NSURL *resolveGIF(id data, NSDictionary *images) {
 static Ivar messageField, contentField, staticField;
 static char rowKey;
 
+// Twitch can put a PNG in the animated attachment path. Follow only an
+// unambiguous chain within the URL-matched attachment, never the text layer.
+static CALayer *imageLayer(CALayer *attachment) {
+    CALayer *layer = object_getIvar(attachment, staticField);
+    if(!layer || layer.superlayer != attachment || layer.hidden) {
+        if(attachment.sublayers.count != 1)
+            return nil;
+        layer = attachment.sublayers.firstObject;
+    }
+    while(!layer.hidden && layer.sublayers.count == 1 && !layer.contents)
+        layer = layer.sublayers.firstObject;
+    if(layer.hidden || layer.sublayers.count || CGRectIsEmpty(layer.bounds))
+        return nil;
+    return layer;
+}
+
 // Never leave our last frame on a recycled layer or overwrite a newer Twitch image.
 @interface FMVODTarget : NSObject
 @property (nonatomic, weak) CALayer *layer;
@@ -107,13 +123,13 @@ static CADisplayLink *clockLink;
         [self reset];
         return;
     }
-    if(row.hidden || !row.contents) {
+    if(row.hidden) {
         if(!_blankSince) {
-            FMLogFirst(8, "VOD renderer row hidden %d, bitmap %d", row.hidden, row.contents != nil);
+            FMLogFirst(8, "VOD renderer row hidden");
             _blankSince = time;
         }
     } else if(_blankSince) {
-        FMLogFirst(12, "VOD renderer row visible after %.0f ms without visible bitmap", (time - _blankSince) * 1000);
+        FMLogFirst(12, "VOD renderer row visible after %.0f ms hidden", (time - _blankSince) * 1000);
         _blankSince = 0;
     }
     NSUInteger used = 0;
@@ -136,15 +152,15 @@ static CADisplayLink *clockLink;
             if(match == NSNull.null)
                 continue;
             NSURL *url = match;
-            CALayer *layer = object_getIvar(attachment, staticField);
-            if(!layer || layer.superlayer != attachment || layer.hidden || !layer.contents) {
-                FMLogFirst(5, "VOD renderer waiting for PNG layer (static %d, children %lu)",
-                           layer != nil, (unsigned long)attachment.sublayers.count);
-                continue;
-            }
             id frame = (__bridge id)FMVODFrame(url, time).CGImage;
             if(!frame)
                 continue;
+            CALayer *layer = imageLayer(attachment);
+            if(!layer) {
+                FMLogFirst(5, "VOD renderer no drawable layer (%lu children, first %@)",
+                           (unsigned long)attachment.sublayers.count, attachment.sublayers.firstObject);
+                continue;
+            }
             FMVODTarget *target = nil;
             for(NSUInteger i = used; i < _targets.count; i++) {
                 if(_targets[i].layer == layer) {
@@ -157,11 +173,13 @@ static CADisplayLink *clockLink;
                 target = [FMVODTarget new];
                 target.layer = layer;
                 [_targets insertObject:target atIndex:used];
-                FMLogFirst(8, "VOD renderer animating static attachment");
+                FMLogFirst(8, "VOD renderer drawing on %@", NSStringFromClass(layer.class));
             }
             used++;
             if(layer.contents != target.frame)
                 target.poster = layer.contents;
+            if(target.frame && target.frame != frame && layer.contents == target.frame)
+                FMLogFirst(4, "VOD renderer advancing retained frame");
             target.frame = frame;
             if(layer.contents != frame)
                 layer.contents = frame;

@@ -124,6 +124,7 @@ UIImage *FMVODFrame(NSURL *url, CFTimeInterval time) {
     if([pending containsObject:url] || pending.count >= 32)
         return nil;
     [pending addObject:url];
+    FMLogFirst(5, "VOD renderer requesting GIF");
     NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReturnCacheDataElseLoad timeoutInterval:10];
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         FLAnimatedImage *decoder = nil;
@@ -141,7 +142,9 @@ UIImage *FMVODFrame(NSURL *url, CFTimeInterval time) {
                 [pending removeObject:url];
                 FMLogFirst(8, "VOD renderer loaded %lu frames", (unsigned long)decoder.frameCount);
             } else {
-                FMLogFirst(5, "VOD renderer keeping PNG after GIF load failure");
+                FMLogFirst(5, "VOD renderer keeping PNG (HTTP %ld, error %ld, %lu bytes, %lu frames, %lu loops)",
+                           (long)[(NSHTTPURLResponse *)response statusCode], (long)error.code,
+                           (unsigned long)data.length, (unsigned long)decoder.frameCount, (unsigned long)decoder.loopCount);
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
                     [pending removeObject:url];
                 });
