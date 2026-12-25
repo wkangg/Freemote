@@ -85,6 +85,8 @@
     NSString *extension = _isAnimated ? @"gif" : @"png";
     _image1x = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/1x.%@", emoteID, extension]];
     _image2x = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/2x.%@", emoteID, extension]];
+    if(_isAnimated)
+        _stillImageURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/1x_static.png", emoteID]];
     return YES;
 }
 
