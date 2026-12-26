@@ -144,15 +144,60 @@ static BOOL isAnimating(CALayer *layer) {
     return *((const uint8_t *)(__bridge void *)layer + ivar_getOffset(animatingIvar)) == 1;
 }
 
-// NO in a closed chat, or while VOD chat is covered: updating those layers would only cost the video time
-static BOOL isOnScreen(CALayer *layer) {
-    for(; layer; layer = layer.superlayer) {
+// While chat is hidden, siblings can stop at a shared ancestor on the first
+// hidden path. Always check the attachment and its own branch first.
+enum { FMAncestorLimit = 8 };
+typedef struct {
+    CALayer *ancestors[FMAncestorLimit];
+} FMHiddenPath;
+
+static BOOL isOnScreen(CALayer *layer, FMHiddenPath *path) {
+    BOOL record = path && !path->ancestors[0];
+    for(NSUInteger depth = 0; layer; depth++, layer = layer.superlayer) {
+        if(path && depth && depth <= FMAncestorLimit) {
+            if(layer == path->ancestors[depth - 1])
+                return NO;
+            if(record)
+                path->ancestors[depth - 1] = layer;
+        }
         if(layer.hidden || layer.opacity <= 0)
             return NO;
         if([layer.delegate isKindOfClass:UIWindow.class])
             return YES;
     }
     return NO;
+}
+
+static void refreshBindings(NSHashTable<FMChatBinding *> *bindings, CADisplayLink *link) {
+    NSArray<FMChatBinding *> *snapshot = bindings.allObjects;
+    FMHiddenPath path = {};
+    FMHiddenPath *cache = snapshot.count > 1 ? &path : NULL;
+    for(FMChatBinding *binding in snapshot) {
+        if(!binding.scheduled)
+            continue;
+        CALayer *layer = binding.layer;
+        CADisplayLink *nativeLink = binding.link;
+        FLAnimatedImage *image = binding.image;
+        BOOL valid = layer && nativeLink && object_getIvar(layer, linkIvar) == nativeLink
+                     && image && object_getIvar(layer, imageIvar) == image;
+        if(valid && (!isAnimating(layer) || !isOnScreen(layer, cache)))
+            continue;
+
+        // Drawing or resuming a link can synchronously change the hierarchy.
+        // Release the ancestors and stop reusing the path before either call.
+        if(cache) {
+            path = (FMHiddenPath){};
+            cache = NULL;
+        }
+        if(!valid) {
+            [bindings removeObject:binding];
+            binding.scheduled = NO;
+            if(layer && nativeLink && object_getIvar(layer, linkIvar) == nativeLink && isAnimating(layer))
+                nativeLink.paused = NO;
+            continue;
+        }
+        drawFrame(layer, binding.playback, link.timestamp, YES);
+    }
 }
 
 @interface FMChatRefreshTarget : NSObject
@@ -165,23 +210,7 @@ static BOOL isOnScreen(CALayer *layer) {
     refreshPhase ^= 1;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    NSHashTable<FMChatBinding *> *bindings = scheduledBindings[phase];
-    for(FMChatBinding *binding in bindings.allObjects) {
-        if(!binding.scheduled)
-            continue;
-        CALayer *layer = binding.layer;
-        CADisplayLink *nativeLink = binding.link;
-        if(!layer || !nativeLink || object_getIvar(layer, linkIvar) != nativeLink
-           || !binding.image || object_getIvar(layer, imageIvar) != binding.image) {
-            [bindings removeObject:binding];
-            binding.scheduled = NO;
-            if(layer && nativeLink && object_getIvar(layer, linkIvar) == nativeLink && isAnimating(layer))
-                nativeLink.paused = NO;
-            continue;
-        }
-        if(isAnimating(layer) && isOnScreen(layer))
-            drawFrame(layer, binding.playback, link.timestamp, YES);
-    }
+    refreshBindings(scheduledBindings[phase], link);
     [CATransaction commit];
     if(!scheduledBindings[0].anyObject && !scheduledBindings[1].anyObject) {
         [link invalidate];
