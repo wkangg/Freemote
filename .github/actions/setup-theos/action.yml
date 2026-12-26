@@ -1,0 +1,18 @@
+name: Setup Theos
+description: Install Theos, or restore it from the cache when Theos and its SDKs haven't changed
+
+runs:
+  using: composite
+  steps:
+    - name: Theos cache key
+      shell: bash
+      run: echo "theos_heads=$(git ls-remote https://github.com/theos/theos HEAD | cut -f 1)-$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)" >> $GITHUB_ENV
+
+    - name: Cache theos
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ github.workspace }}/theos
+        key: ${{ runner.os }}-${{ env.theos_heads }}
+
+    - name: Setup theos
+      uses: Randomblock1/theos-action@184d67154adbc25eb9b11694b9a51fdb55dee51d # v1.6
