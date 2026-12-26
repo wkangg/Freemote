@@ -11,11 +11,12 @@
 // Channels whose requests have all finished or failed once. Their emotes are published as each request finishes, before
 // this.
 @property (atomic, copy) NSSet<NSString *> *loadedChannelIDs;
-// Replaced wholesale on update, like the public registries
+// Replaced wholesale on update, like the channel name registries
 @property (atomic, copy) NSDictionary<NSString *, FMEmote *> *globalNameRegistry;
 @end
 
 @implementation FMEmoteManager {
+    NSMutableDictionary<NSString *, FMEmote *> *_emoteRegistry; // by ID across all channels, @synchronized
     dispatch_queue_t _queue; // serial. The registries are only written, and everything below only used, on it.
     // Each provider's emotes so far (BTTV, FFZ, 7TV), in name precedence order: later lists win a name
     NSMutableArray<NSArray<FMEmote *> *> *_globalLists;
@@ -31,7 +32,7 @@
 
     if(self) {
         _httpClient = [[FMHTTPClient alloc] init];
-        _emoteRegistry = @{};
+        _emoteRegistry = [NSMutableDictionary dictionary];
         _channelNameRegistries = @{};
         _globalNameRegistry = @{};
         _loadedChannelIDs = [NSSet set];
@@ -178,14 +179,16 @@ static NSDictionary<NSString *, FMEmote *> *addNames(NSDictionary<NSString *, FM
 // Adds the emotes from a request that just finished, and rebuilds the channel's name registry from every list so far, or
 // (channelID nil) the global one and every channel's. Only on _queue.
 - (void)publishEmotes:(NSArray<FMEmote *> *)emotes channelID:(NSString *)channelID {
-    // Emote IDs are unique across channels and providers, so one ID registry holds everything
-    NSMutableDictionary<NSString *, FMEmote *> *registry = [self.emoteRegistry mutableCopy];
+    // Register IDs before publishing names so image URLs resolve. Lock one entry at a time for readers on the UI thread.
     for(FMEmote *emote in emotes) {
+        NSString *emoteID = emote.emoteID;
         // FFZ's sizes come separately, and can be in before a late response
-        NSNumber *ratio = _ffzAspectRatios[emote.emoteID];
+        NSNumber *ratio = _ffzAspectRatios[emoteID];
         if(ratio)
             emote.aspectRatio = ratio.doubleValue;
-        registry[emote.emoteID] = emote;
+        @synchronized(_emoteRegistry) {
+            _emoteRegistry[emoteID] = emote;
+        }
     }
     // Channel emotes win over globals with the same name
     NSDictionary<NSString *, FMEmote *> *globals = channelID ? self.globalNameRegistry : addNames(@{}, _globalLists);
@@ -193,8 +196,6 @@ static NSDictionary<NSString *, FMEmote *> *addNames(NSDictionary<NSString *, FM
     for(NSString *changedID in channelID ? @[channelID] : _channelLists.allKeys)
         channelNameRegistries[changedID] = addNames(globals, _channelLists[changedID]);
 
-    // ID registry first: a message can only use a name once its image URL resolves
-    self.emoteRegistry = registry;
     self.globalNameRegistry = globals;
     self.channelNameRegistries = channelNameRegistries;
 }
@@ -205,6 +206,12 @@ static NSDictionary<NSString *, FMEmote *> *addNames(NSDictionary<NSString *, FM
 
 - (NSDictionary<NSString *, FMEmote *> *)emoteNameRegistryForChannel:(NSString *)channelID {
     return (channelID ? self.channelNameRegistries[channelID] : nil) ?: self.globalNameRegistry;
+}
+
+- (FMEmote *)emoteForID:(NSString *)emoteID {
+    @synchronized(_emoteRegistry) {
+        return _emoteRegistry[emoteID];
+    }
 }
 
 - (NSArray<FMEmote *> *)emotesFromInfo:(id)emoteInfo type:(EmoteType)type {
@@ -244,7 +251,7 @@ static NSDictionary<NSString *, FMEmote *> *addNames(NSDictionary<NSString *, FM
             NSString *emoteID = [[emoticon[@"id"] stringValue] stringByAppendingString:@"ffz"];
             double ratio = [emoticon[@"width"] doubleValue] / [emoticon[@"height"] doubleValue];
             _ffzAspectRatios[emoteID] = @(ratio);
-            self.emoteRegistry[emoteID].aspectRatio = ratio;
+            [self emoteForID:emoteID].aspectRatio = ratio;
             count++;
         }
     }
@@ -252,7 +259,7 @@ static NSDictionary<NSString *, FMEmote *> *addNames(NSDictionary<NSString *, FM
 }
 
 - (NSURL *)imageURLForEmoteID:(NSString *)emoteID {
-    FMEmote *emote = self.emoteRegistry[emoteID];
+    FMEmote *emote = [self emoteForID:emoteID];
     // Reduce the pixels decoded per frame when chat repeats the same 7TV GIF.
     if(emote.isAnimated && (emote.emoteType == SevenTV || emote.emoteType == SevenTVGlobal))
         return emote.image1x ?: emote.image2x;

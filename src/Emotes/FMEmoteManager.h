@@ -3,8 +3,7 @@
 
 @interface FMEmoteManager : NSObject
 @property (nonatomic, strong) FMHTTPClient *httpClient;
-// Replaced wholesale on update, so they can be read from any thread
-@property (atomic, copy) NSDictionary<NSString *, FMEmote *> *emoteRegistry; // every loaded emote, by ID
+// Replaced wholesale on update, so it can be read from any thread
 @property (atomic, copy) NSDictionary<NSString *, NSDictionary<NSString *, FMEmote *> *> *channelNameRegistries; // channel ID -> name -> emote, globals included
 // Called on a background thread each time more of a channel's emotes are in
 @property (atomic, copy) void (^channelEmotesChanged)(NSString *channelID);
@@ -18,6 +17,8 @@
 - (BOOL)hasEmotesForChannel:(NSString *)channelID;
 // Falls back to global emotes until one of the channel's requests finishes
 - (NSDictionary<NSString *, FMEmote *> *)emoteNameRegistryForChannel:(NSString *)channelID;
+// Looks up a loaded emote across all channels, from any thread
+- (FMEmote *)emoteForID:(NSString *)emoteID;
 - (NSURL *)imageURLForEmoteID:(NSString *)emoteID;
 
 @end
