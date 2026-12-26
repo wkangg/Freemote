@@ -11,15 +11,14 @@
         if(type == SevenTV || type == SevenTVGlobal)
             return [self loadSevenTVData:data] ? self : nil;
         
-        if(data[@"code"])
-            _emoteText = data[@"code"];
-        
-        if(data[@"id"]) {
-            if([data[@"id"] isKindOfClass:[NSNumber class]])
-                _emoteID = [data[@"id"] stringValue];
-            else
-                _emoteID = data[@"id"];
-        }
+        NSString *code = data[@"code"];
+        id emoteID = data[@"id"]; // a number for FFZ, a string for BTTV
+        if([emoteID isKindOfClass:[NSNumber class]])
+            emoteID = [emoteID stringValue];
+        if(![code isKindOfClass:[NSString class]] || ![emoteID isKindOfClass:[NSString class]])
+            return nil;
+        _emoteText = code;
+        _emoteID = emoteID;
         
         if(data[@"imageType"] && [data[@"imageType"] isKindOfClass:[NSString class]])
             _isAnimated = [data[@"imageType"] isEqualToString:@"gif"];
@@ -30,7 +29,7 @@
             _ownerName = user[@"displayName"];
 
         if([data[@"images"] isKindOfClass:[NSDictionary class]]) {
-            _pageURL = [NSURL URLWithString:[@"https://www.frankerfacez.com/emoticon/" stringByAppendingString:_emoteID ?: @""]];
+            _pageURL = [NSURL URLWithString:[@"https://www.frankerfacez.com/emoticon/" stringByAppendingString:_emoteID]];
             //Emotes like this are ffz emotes, which have IDs that conflict with the default twitch emotes
             //To make them unique I add "ffz" to the end of the ID
             _emoteID = [_emoteID stringByAppendingString:@"ffz"];
@@ -39,7 +38,7 @@
             if(data[@"images"][@"2x"] && [data[@"images"][@"2x"] isKindOfClass:[NSString class]])
                 _image2x = [NSURL URLWithString:data[@"images"][@"2x"]];
         } else {
-            _pageURL = [NSURL URLWithString:[@"https://betterttv.com/emotes/" stringByAppendingString:_emoteID ?: @""]];
+            _pageURL = [NSURL URLWithString:[@"https://betterttv.com/emotes/" stringByAppendingString:_emoteID]];
             _image1x = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.betterttv.net/emote/%@/1x", _emoteID]];
             _image2x = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.betterttv.net/emote/%@/2x", _emoteID]];
             // BTTV only gives a size for emotes that aren't square, like AngelThump's 84x28
