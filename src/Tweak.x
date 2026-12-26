@@ -2364,8 +2364,10 @@ static NSDictionary<NSNumber *, TWMessageEmoteToken *> *emoteTokens(TWMessageStr
 
 // Our emotes keep Twitch's height, with their own width
 static CGSize emoteImageSize(FMEmote *emote, CGSize size) {
-    if(emote.aspectRatio > 0)
-        size.width = MAX(1, floor(size.height * emote.aspectRatio));
+    // FFZ sizes can arrive during layout. Check and use the same value for this measurement.
+    double aspectRatio = emote.aspectRatio;
+    if(aspectRatio > 0)
+        size.width = MAX(1, floor(size.height * aspectRatio));
     return size;
 }
 
