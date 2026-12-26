@@ -2350,16 +2350,18 @@ static FMEmote *emoteForToken(TWMessageEmoteToken *token) {
     return emoteID ? emoteManager.emoteRegistry[emoteID] : nil;
 }
 
-static NSDictionary<NSNumber *, TWMessageEmoteToken *> *emoteTokens(TWMessageString *messageString) {
-    NSDictionary *tokens;
-    if([messageString respondsToSelector:@selector(emoteLocationsMap)]) {
-        tokens = messageString.emoteLocationsMap;
-    } else {
+static TWMessageEmoteToken *emoteToken(TWMessageString *messageString, NSInteger index, NSDictionary **neighbors) {
+    if(![messageString respondsToSelector:@selector(emoteLocationsMap)]) {
         // 32.0 dropped the getter: read the [Int: TWMessageEmoteToken] itself
         const uint8_t *value = ivarAddress(messageString, "emoteLocationsMap");
-        tokens = value ? swiftIntKeyedDictionary(value, messageString) : nil;
+        return value ? swiftIntKeyedObject(value, index, neighbors) : nil;
     }
-    return [tokens isKindOfClass:[NSDictionary class]] ? tokens : nil;
+    NSDictionary *tokens = messageString.emoteLocationsMap;
+    if(![tokens isKindOfClass:[NSDictionary class]])
+        return nil;
+    if(neighbors)
+        *neighbors = tokens;
+    return tokens[@(index)];
 }
 
 // Our emotes keep Twitch's height, with their own width
@@ -2375,7 +2377,7 @@ typedef __attribute__((swiftcall)) CGSize (*FMImageSizeFunction)(NSInteger index
 static FMImageSizeFunction originalMessageStringImageSize, originalChatMessageStringImageSize;
 
 static CGSize messageStringImageSize(void *messageString, NSInteger index, CGSize size) {
-    FMEmote *emote = emoteForToken(emoteTokens((__bridge TWMessageString *)messageString)[@(index)]);
+    FMEmote *emote = emoteForToken(emoteToken((__bridge TWMessageString *)messageString, index, NULL));
     return emote ? emoteImageSize(emote, size) : size;
 }
 
@@ -2493,9 +2495,12 @@ static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tok
     NSLayoutManager *layoutManager = textContainer.layoutManager;
     if(!MessageStringLayoutManager || ![layoutManager isKindOfClass:MessageStringLayoutManager])
         return bounds;
-    NSDictionary<NSNumber *, TWMessageEmoteToken *> *tokens = emoteTokens(swiftIvar(layoutManager, "messageString"));
-    if(tokens[@(characterIndex)]) {
-        bounds.size.width = emoteAdvance(tokens, layoutManager.textStorage, characterIndex, bounds.size);
+    NSDictionary *tokens = nil;
+    TWMessageEmoteToken *token = emoteToken(swiftIvar(layoutManager, "messageString"), characterIndex, &tokens);
+    if(token) {
+        // Without an adjacent token there is no stack, so the advance is just the image width.
+        bounds.size.width = tokens ? emoteAdvance(tokens, layoutManager.textStorage, characterIndex, bounds.size)
+                                   : emoteImageSize(emoteForToken(token), bounds.size).width;
         FMLogFirst(5, "Emote at %lu takes %.1fpt", (unsigned long)characterIndex, bounds.size.width);
     }
     return bounds;
