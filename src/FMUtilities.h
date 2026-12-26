@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
 
 // Small helpers shared by more than one file
 
@@ -9,8 +10,15 @@ static inline BOOL FMIsNull(id value) {
 
 // A Twitch channel (or video) ID: a non-empty string of digits
 static inline BOOL FMIsChannelID(id value) {
-    return [value isKindOfClass:[NSString class]] && [(NSString *)value length]
-        && [(NSString *)value rangeOfCharacterFromSet:[NSCharacterSet decimalDigitCharacterSet].invertedSet].location == NSNotFound;
+    if(![value isKindOfClass:[NSString class]] || ![(NSString *)value length])
+        return NO;
+    // Live chat checks the room-id on every message.
+    static NSCharacterSet *nonDigits;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        nonDigits = [NSCharacterSet decimalDigitCharacterSet].invertedSet;
+    });
+    return [(NSString *)value rangeOfCharacterFromSet:nonDigits].location == NSNotFound;
 }
 
 // The value at the path of keys through nested dictionaries, or nil where one isn't a dictionary
