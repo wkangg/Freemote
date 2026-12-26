@@ -228,12 +228,15 @@
   function setDeletedHistoryMessages(ids) {
     if (!Array.isArray(ids))
       return;
-    if (deletedHistoryIDs.size > 5000)
+    var previousSize = deletedHistoryIDs.size, reset = previousSize > 5000;
+    if (reset)
       deletedHistoryIDs.clear();
     ids.forEach(function (id) {
       deletedHistoryIDs.add(String(id));
     });
-    // Rows that were drawn first
+    if (!reset && previousSize === deletedHistoryIDs.size)
+      return;
+    // Rows that were drawn first, including ones that may need undimming after a clear
     tableListeners.forEach(function (listeners) {
       listeners.forEach(function (listener) {
         listener();
@@ -272,35 +275,18 @@
       var forceUpdate = React.useReducer(function (n) {
         return n + 1;
       }, 0)[1];
-      React.useEffect(function () {
-        if (!channelID)
-          return undefined;
-        var listeners = tableListeners.get(channelID);
-        if (!listeners)
-          tableListeners.set(channelID, listeners = new Set());
-        function update(nextTable) {
-          // Deletion notifications have no table.
-          if (!nextTable || messageWithOurEmotes(message, nextTable) !== matched)
-            forceUpdate();
-        }
-        listeners.add(update);
-        // The table may have changed between drawing the row and subscribing.
-        var latest = emoteTables.get(channelID);
-        if (latest && latest.version !== version)
-          update(latest);
-        return function () {
-          listeners.delete(update);
-        };
-      }, [channelID, message, matched]);
-
       if (!table && emoteTables.size && !loggedMissingTable) {
         loggedMissingTable = true;
         log('Chat row for channel ' + channelID + " has no emote table (have " + Array.from(emoteTables.keys()).join(', ') + ')');
       }
-      var newMessage = matched, DeletedView = null;
+      var newMessage = matched, DeletedView = null, historyID = null, deletedInHistory = false;
       try {
-        var deletedInHistory = newMessage && typeof newMessage === 'object' && newMessage.id != null && deletedHistoryIDs.has(String(newMessage.id));
-        if (newMessage && typeof newMessage === 'object' && (newMessage.deleted || deletedInHistory) && globalThis.freemoteKeepDeletedMessages !== false && (DeletedView = deletedRowView())) {
+        var keepDeleted = newMessage && typeof newMessage === 'object' && globalThis.freemoteKeepDeletedMessages !== false;
+        if (keepDeleted && !newMessage.deleted && newMessage.id != null) {
+          historyID = String(newMessage.id);
+          deletedInHistory = deletedHistoryIDs.has(historyID);
+        }
+        if (keepDeleted && (newMessage.deleted || deletedInHistory) && (DeletedView = deletedRowView())) {
           if (newMessage.deleted)
             newMessage = keptMessage(newMessage);
           if (!loggedDeleted)
@@ -313,6 +299,32 @@
           log("Couldn't keep a deleted React Native chat message: " + e);
         loggedError = true;
       }
+
+      React.useEffect(function () {
+        if (!channelID && historyID === null)
+          return undefined;
+        var listeners = tableListeners.get(channelID);
+        if (!listeners)
+          tableListeners.set(channelID, listeners = new Set());
+        function update(nextTable) {
+          // History notifications have no table. Remember changes even before React flushes the update.
+          if (historyID !== null && deletedHistoryIDs.has(historyID) !== deletedInHistory) {
+            deletedInHistory = !deletedInHistory;
+            forceUpdate();
+          } else if (nextTable && messageWithOurEmotes(message, nextTable) !== matched)
+            forceUpdate();
+        }
+        listeners.add(update);
+        // History or the table may have changed between drawing the row and subscribing.
+        var latest = emoteTables.get(channelID);
+        update(latest && latest.version !== version ? latest : undefined);
+        return function () {
+          listeners.delete(update);
+          if (!listeners.size)
+            tableListeners.delete(channelID);
+        };
+      }, [channelID, message, matched, historyID]);
+
       var row = React.createElement(ChatMessageRow, newMessage === message ? props : Object.assign({}, props, {message: newMessage}));
       return DeletedView ? React.createElement(DeletedView, {style: {opacity: 0.45}, testID: 'freemote-deleted-message'}, row) : row;
     }
