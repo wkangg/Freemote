@@ -1,12 +1,13 @@
 #import <Foundation/Foundation.h>
 
 typedef NS_ENUM(NSInteger, FMRequestState) {
-    FMRequestPending, // json is the saved copy of a slow response, which the handler is called again for
+    FMRequestPreview, // recent saved copy for refreshable rows only
+    FMRequestPending, // saved copy at the normal fallback deadline
     FMRequestSucceeded, // json is the response, or nil if the channel has no account there
-    FMRequestFailed // json is the saved copy, if there is one and the handler doesn't have it yet
+    FMRequestFailed // json is the saved copy, if available
 };
 
-// Called on a background thread, once or (after FMRequestPending) twice, never at the same time
+// Called serially on a background thread. Optional preview and pending callbacks precede one success or failure.
 typedef void (^FMJSONHandler)(id json, FMRequestState state);
 
 // Nothing here blocks

@@ -2,8 +2,7 @@
 #import "Log/FMLog.h"
 #import "FMUtilities.h"
 
-// Give a fast request first chance. Only a copy saved in the last five minutes can supply names early,
-// since the picker can keep them for the visit. Older copies still help on failure or a long wait.
+// Give a fast request first chance. Only refreshable rows can use recent names before the normal fallback.
 #define FMRecentResponseDelay 0.1
 #define FMRecentResponseMaxAge 300
 #define FMSavedResponseDelay 2
@@ -142,34 +141,37 @@ static id savedJSON(NSURL *file, FMResponseCheck check) {
 - (void)getJSON:(NSString *)urlString check:(FMResponseCheck)check forChannel:(BOOL)forChannel handler:(FMJSONHandler)handler {
     NSURL *url = [NSURL URLWithString:urlString], *file = savedResponseURL(url);
     dispatch_queue_t queue = requestQueue();
-    __block BOOL finished = NO, usedSaved = NO; // only on queue
+    __block BOOL finished = NO; // only on queue
+    __block id saved = nil;
     [self fetchJSON:url check:check forChannel:forChannel saveTo:file queue:queue handler:^(id json, FMRequestState state) {
         finished = YES;
-        if(state == FMRequestFailed && !usedSaved) {
-            json = savedJSON(file, check);
+        if(state == FMRequestFailed) {
+            json = saved ?: savedJSON(file, check);
             if(json)
                 FMLog("Using the saved copy of %@ (request failed)", url);
         }
         handler(json, state);
+        saved = nil;
     }];
-    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, FMSavedResponseDelay * NSEC_PER_SEC);
-    dispatch_block_t useSaved = ^{
-        id saved = finished ? nil : savedJSON(file, check);
-        if(!saved)
-            return;
-        usedSaved = YES;
-        FMLog("Using the saved copy of %@ (slow response)", url);
-        handler(saved, FMRequestPending);
-    };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(FMRecentResponseDelay * NSEC_PER_SEC)), queue, ^{
         if(finished)
             return;
         NSDate *modified = [NSFileManager.defaultManager attributesOfItemAtPath:file.path error:nil].fileModificationDate;
         NSTimeInterval age = -modified.timeIntervalSinceNow;
-        if(modified && age >= 0 && age <= FMRecentResponseMaxAge)
-            useSaved();
-        else
-            dispatch_after(deadline, queue, useSaved);
+        if(modified && age >= 0 && age <= FMRecentResponseMaxAge) {
+            saved = savedJSON(file, check);
+            if(saved)
+                handler(saved, FMRequestPreview);
+        }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, FMSavedResponseDelay * NSEC_PER_SEC), queue, ^{
+        if(finished)
+            return;
+        saved = saved ?: savedJSON(file, check);
+        if(saved) {
+            FMLog("Using the saved copy of %@ (slow response)", url);
+            handler(saved, FMRequestPending);
+        }
     });
 }
 
