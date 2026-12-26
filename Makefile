@@ -35,3 +35,7 @@ ifeq ($(SIDELOADED),1)
 endif
 
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+# FMReactNativePatch.m embeds the JS with .incbin, which the compiler's dependency files don't list. Touching it rebuilds it.
+src/Emotes/FMReactNativePatch.m: src/Emotes/FMReactNativePatch.js
+	touch $@

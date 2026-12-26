@@ -40,7 +40,7 @@ static FMEmoteManager *emoteManager;
 static NSMutableDictionary<NSString *, dispatch_group_t> *videoLookups; // by video ID, while its channel is looked up
 
 // freemote_<emote ID>, then _<width per 100 of height> for an emote that isn't square: the React Native screen's chat
-// only gets the ID, so our patch to it (FMReactNativePatch.m) reads the emote's width from there
+// only gets the ID, so our patch to it (FMReactNativePatch.js) reads the emote's width from there
 static NSString *freemoteEmoteID(FMEmote *emote) {
     // FFZ sizes only reach the emote in the ID registry, which another channel's copy may have replaced
     double aspectRatio = emoteManager.emoteRegistry[emote.emoteID].aspectRatio;
@@ -1134,7 +1134,7 @@ static void addEmoteCardLink(RCTParagraphComponentView *view) {
 
 static char recentMessagesKey;
 
-// Deleted messages in the history are kept like live ones (see FMReactNativePatch.m), defined with the rest of the
+// Deleted messages in the history are kept like live ones (see FMReactNativePatch.js), defined with the rest of the
 // React Native patch's calls
 static BOOL canKeepDeletedHistoryMessages(void);
 static void sendDeletedHistoryMessages(NSSet<NSString *> *messageIDs);
@@ -1176,7 +1176,7 @@ static FMRecentMessages *recentMessagesForTask(NSURLSessionTask *task, NSURLRequ
 }
 
 // Recent messages that come in after Twitch's history was handed over: the ones from before Twitch's oldest message go
-// to the React Native patch, which puts them above the chat's lines (see addHistory in FMReactNativePatch.m).
+// to the React Native patch, which puts them above the chat's lines (see addHistory in FMReactNativePatch.js).
 // twitchMessages: a copy of Twitch's recentChatMessages, as they were handed over.
 static void addLateRecentMessages(FMRecentMessages *recent, NSArray *twitchMessages, NSString *channelID) {
     if(!recent.messages.count) {
@@ -1769,7 +1769,7 @@ static void watchForReactNativeReady(void) {
     BOOL keepDeletedMessages = [NSUserDefaults.standardUserDefaults boolForKey:FMKeepDeletedMessagesKey];
     if(![self respondsToSelector:@selector(registerSegmentWithId:path:)])
         FMLog("RCTInstance changed, React Native emotes stay square");
-    else if(![[NSString stringWithFormat:@"globalThis.freemoteKeepDeletedMessages = %@;\n%@", keepDeletedMessages ? @"true" : @"false", FMReactNativePatchSource]
+    else if(![[NSString stringWithFormat:@"globalThis.freemoteKeepDeletedMessages = %@;\n%@", keepDeletedMessages ? @"true" : @"false", @(FMReactNativePatchSource)]
                 writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error])
         FMLog("Couldn't write the React Native patch, emotes stay square: %@", error.localizedDescription);
     else {
