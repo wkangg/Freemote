@@ -15,8 +15,11 @@
 @property (atomic, copy) NSDictionary<NSString *, FMEmote *> *globalNameRegistry;
 @end
 
+enum { FMEmoteBucketCount = 64 };
+
 @implementation FMEmoteManager {
-    NSMutableDictionary<NSString *, FMEmote *> *_emoteRegistry; // by ID across all channels, @synchronized
+    // Keep table growth local to one bucket so a resize rarely blocks a layout lookup.
+    NSMutableDictionary<NSString *, FMEmote *> *_emoteBuckets[FMEmoteBucketCount];
     dispatch_queue_t _queue; // serial. The registries are only written, and everything below only used, on it.
     // Each provider's emotes so far (BTTV, FFZ, 7TV), in name precedence order: later lists win a name
     NSMutableArray<NSArray<FMEmote *> *> *_globalLists;
@@ -32,7 +35,8 @@
 
     if(self) {
         _httpClient = [[FMHTTPClient alloc] init];
-        _emoteRegistry = [NSMutableDictionary dictionary];
+        for(NSUInteger i = 0; i < FMEmoteBucketCount; i++)
+            _emoteBuckets[i] = [NSMutableDictionary dictionary];
         _channelNameRegistries = @{};
         _globalNameRegistry = @{};
         _loadedChannelIDs = [NSSet set];
@@ -186,8 +190,9 @@ static NSDictionary<NSString *, FMEmote *> *addNames(NSDictionary<NSString *, FM
         NSNumber *ratio = _ffzAspectRatios[emoteID];
         if(ratio)
             emote.aspectRatio = ratio.doubleValue;
-        @synchronized(_emoteRegistry) {
-            _emoteRegistry[emoteID] = emote;
+        NSMutableDictionary *bucket = _emoteBuckets[emoteID.hash % FMEmoteBucketCount];
+        @synchronized(bucket) {
+            bucket[emoteID] = emote;
         }
     }
     // Channel emotes win over globals with the same name
@@ -209,8 +214,9 @@ static NSDictionary<NSString *, FMEmote *> *addNames(NSDictionary<NSString *, FM
 }
 
 - (FMEmote *)emoteForID:(NSString *)emoteID {
-    @synchronized(_emoteRegistry) {
-        return _emoteRegistry[emoteID];
+    NSDictionary *bucket = _emoteBuckets[emoteID.hash % FMEmoteBucketCount];
+    @synchronized(bucket) {
+        return bucket[emoteID];
     }
 }
 
