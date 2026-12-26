@@ -973,9 +973,32 @@ static FMRecentMessages *recentMessagesForTask(NSURLSessionTask *task, NSURLRequ
     return [recent isKindOfClass:[FMRecentMessages class]] ? recent : nil;
 }
 
+// The late merge can run while emotes are being added to the response. Twitch's own rows are never sent again,
+// so keep only what FMMergeChatHistory reads. It can clear deletedAt on rows with nonempty fragments.
+static NSArray *lateChatHistorySnapshot(NSArray *messages) {
+    NSMutableArray *snapshot = [NSMutableArray arrayWithCapacity:messages.count];
+    for(NSDictionary *message in messages) {
+        NSString *messageID = [message isKindOfClass:[NSDictionary class]] ? message[@"id"] : nil;
+        if(![messageID isKindOfClass:[NSString class]] || ![message[@"sentAt"] isKindOfClass:[NSString class]])
+            return nil;
+        NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithCapacity:4];
+        entry[@"id"] = [messageID copy];
+        entry[@"sentAt"] = [message[@"sentAt"] copy];
+        id deletedAt = message[@"deletedAt"];
+        if(!FMIsNull(deletedAt)) {
+            entry[@"deletedAt"] = [deletedAt isKindOfClass:[NSString class]] ? [deletedAt copy] : @YES;
+            NSArray *fragments = FMValueAtPath(message, @[@"content", @"fragments"]);
+            if([fragments isKindOfClass:[NSArray class]] && fragments.count)
+                entry[@"content"] = @{@"fragments": @[[NSNull null]]};
+        }
+        [snapshot addObject:entry];
+    }
+    return snapshot;
+}
+
 // Recent messages that come in after Twitch's history was handed over: the ones from before Twitch's oldest message go
 // to the React Native patch, which puts them above the chat's lines (see addHistory in FMReactNativePatch.js).
-// twitchMessages: a copy of Twitch's recentChatMessages, as they were handed over.
+// twitchMessages: the snapshot of Twitch's recentChatMessages taken before rewriting the response.
 static void addLateRecentMessages(FMRecentMessages *recent, NSArray *twitchMessages, NSString *channelID) {
     if(!recent.messages.count) {
         FMLog("Recent messages for %@ came in late, but there were none", recent.channelLogin);
@@ -1027,11 +1050,9 @@ static void addRecentMessages(id json, NSURLRequest *request, FMRecentMessages *
         }
         NSArray *messages = [channel[@"recentChatMessages"] isKindOfClass:[NSArray class]] ? channel[@"recentChatMessages"] : @[];
         if(late) {
-            // A copy: the response is still being rewritten (emotes) when the request can finish
-            NSData *messagesData = [NSJSONSerialization dataWithJSONObject:messages options:0 error:nil];
-            NSArray *twitchMessages = messagesData ? [NSJSONSerialization JSONObjectWithData:messagesData options:NSJSONReadingMutableContainers error:nil] : nil;
             NSString *channelID = channel[@"id"];
-            if(![twitchMessages isKindOfClass:[NSArray class]] || !FMIsChannelID(channelID)) {
+            NSArray *twitchMessages = FMIsChannelID(channelID) ? lateChatHistorySnapshot(messages) : nil;
+            if(!twitchMessages) {
                 FMLog("Recent messages for %@ didn't come in time, its chat history stays as is", recent.channelLogin);
                 return;
             }
