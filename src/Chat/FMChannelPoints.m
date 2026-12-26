@@ -162,7 +162,7 @@ static void sendClaim(NSString *channelID, NSString *claimID, NSString *token, B
             }
             return;
         }
-        if(errorCode && errorCode != [NSNull null])
+        if(!FMIsNull(errorCode))
             FMLog("Couldn't claim the channel points bonus in channel %@: %@", channelID, errorCode);
         else
             FMLog("Claimed %@ channel points in channel %@ (%@ now)", FMValueAtPath(result, @[@"claim", @"pointsEarnedTotal"]), channelID, result[@"currentPoints"]);

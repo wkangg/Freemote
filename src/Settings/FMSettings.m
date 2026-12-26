@@ -23,19 +23,40 @@ void FMRegisterDefaults(void) {
 }
 
 @implementation FMSettingsViewController {
-    NSArray<NSArray<NSArray<NSString *> *> *> *_sections; // each row's [title, defaults key], or just [title] for the log row
+    // Each section's "rows" and the "footer" under them. A row is [title, defaults key], or just [title] for the log row.
+    NSArray<NSDictionary<NSString *, id> *> *_sections;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Freemote";
     _sections = @[
-        @[@[@"BTTV Emotes", FMBTTVEnabledKey], @[@"FFZ Emotes", FMFFZEnabledKey], @[@"7TV Emotes", FMSevenTVEnabledKey]],
-        @[@[@"Keep Deleted Messages", FMKeepDeletedMessagesKey]],
-        @[@[@"Chat History", FMChatHistoryKey]],
-        @[@[@"Claim Channel Points Bonus", FMClaimChannelPointsKey]],
-        @[@[@"Debug Log", FMDebugLogKey], @[@"View Log"]],
+        @{
+            @"rows": @[@[@"BTTV Emotes", FMBTTVEnabledKey], @[@"FFZ Emotes", FMFFZEnabledKey], @[@"7TV Emotes", FMSevenTVEnabledKey]],
+            @"footer": @"Emotes from each provider, global and per channel.",
+        },
+        @{
+            @"rows": @[@[@"Keep Deleted Messages", FMKeepDeletedMessagesKey]],
+            @"footer": @"Messages deleted by a moderator, or from a user who was timed out or banned, stay in chat, dimmed, including ones in the chat history. Chat also stays when a moderator clears it.",
+        },
+        @{
+            @"rows": @[@[@"Chat History", FMChatHistoryKey]],
+            @"footer": [NSString stringWithFormat:@"Fills chat with up to %d earlier messages when you open a stream, from recent-messages.robotty.de, which is sent the channel's name. Not on vertical streams.", FMChatHistoryLimit],
+        },
+        @{
+            @"rows": @[@[@"Claim Channel Points Bonus", FMClaimChannelPointsKey]],
+            @"footer": @"Claims the bonus chest as soon as it shows up, in any chat you have open.",
+        },
+        @{
+            @"rows": @[@[@"Debug Log", FMDebugLogKey], @[@"View Log"]],
+            @"footer": @"Records emote loads, requests and channel points claims to a file you can share when something goes wrong.\n\n"
+                       @"Emote and deleted message changes apply after restarting Twitch.\n\nFreemote " FREEMOTE_VERSION,
+        },
     ];
+}
+
+- (NSArray<NSArray<NSString *> *> *)rowsInSection:(NSInteger)section {
+    return _sections[section][@"rows"];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -43,11 +64,11 @@ void FMRegisterDefaults(void) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return _sections[section].count;
+    return [self rowsInSection:section].count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    NSArray<NSString *> *row = _sections[indexPath.section][indexPath.row];
+    NSArray<NSString *> *row = [self rowsInSection:indexPath.section][indexPath.row];
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.textLabel.text = row[0];
     if(row.count == 1) {
@@ -64,21 +85,12 @@ void FMRegisterDefaults(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if(section == 0)
-        return @"Emotes from each provider, global and per channel.";
-    if(section == 1)
-        return @"Messages deleted by a moderator, or from a user who was timed out or banned, stay in chat, dimmed, including ones in the chat history. Chat also stays when a moderator clears it.";
-    if(section == 2)
-        return [NSString stringWithFormat:@"Fills chat with up to %d earlier messages when you open a stream, from recent-messages.robotty.de, which is sent the channel's name. Not on vertical streams.", FMChatHistoryLimit];
-    if(section == 3)
-        return @"Claims the bonus chest as soon as it shows up, in any chat you have open.";
-    return @"Records emote loads, requests and channel points claims to a file you can share when something goes wrong.\n\n"
-           @"Emote and deleted message changes apply after restarting Twitch.\n\nFreemote " FREEMOTE_VERSION;
+    return _sections[section][@"footer"];
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if(_sections[indexPath.section][indexPath.row].count == 1)
+    if([self rowsInSection:indexPath.section][indexPath.row].count == 1)
         [self.navigationController pushViewController:[[FMLogViewController alloc] init] animated:YES];
 }
 
