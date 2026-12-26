@@ -60,7 +60,7 @@ SIDELOADED=1 IPA=/path/to/decrypted/Twitch.ipa make package
 | `src/Tweak.x` | Hooks into Twitch's chat, emote rendering and settings |
 | `src/Tweak.h` | Declarations for the Twitch classes that get hooked |
 | `src/FMUtilities.h` | Small JSON and IRC helpers shared across files |
-| `src/Emotes/` | Third-party emote loading (BTTV, FFZ, 7TV) and the React Native chat patch (`FMReactNativePatch.js`, built into the dylib) |
+| `src/Emotes/` | Third-party emote loading (BTTV, FFZ, 7TV), matching emote names in text, and the React Native chat patch (`FMReactNativePatch.js`, built into the dylib) |
 | `src/Chat/` | Recent messages history and channel points auto-claim |
 | `src/Settings/` | Settings storage, settings screen and log viewer |
 | `src/Log/` | Debug log |

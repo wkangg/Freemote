@@ -2,6 +2,7 @@
 #import "Chat/FMChannelPoints.h"
 #import "Chat/FMRecentMessages.h"
 #import "Emotes/FMEmoteManager.h"
+#import "Emotes/FMEmoteMatching.h"
 #import "Emotes/FMSharedAnimations.h"
 #import "Emotes/FMReactNativePatch.h"
 #import "FMUtilities.h"
@@ -69,111 +70,6 @@ static NSCache<NSString *, NSString *> *channelIDsByVideoID;
 static NSCache<NSString *, NSString *> *channelIDsByNonce;
 static NSString *lastSentChannelID; // @synchronized(channelIDsByName)
 
-// Zero-width and blank characters that chat clients add to get around Twitch's duplicate message check, and control
-// characters (e.g. a line ending left on the message). Also spaces other than U+0020, which words aren't split at.
-static BOOL isInvisibleCharacter(UTF32Char c) {
-    return c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0xA0 || c == 0xAD || c == 0x034F || c == 0x115F || c == 0x1160 || c == 0x1680 || c == 0x180E
-        || (c >= 0x2000 && c <= 0x200F) || c == 0x2028 || c == 0x2029 || c == 0x202F || (c >= 0x205F && c <= 0x2064)
-        || c == 0x2800 || c == 0x3000 || c == 0x3164 || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF || (c >= 0xE0000 && c <= 0xE007F);
-}
-
-// The range of the word without invisible characters at either end
-static NSRange visibleRange(NSString *word) {
-    NSUInteger start = 0, end = word.length;
-    while(start < end) {
-        // Code points, not composed sequences: U+034F etc. are combining, so they'd join the letter before them
-        UTF32Char c = [word characterAtIndex:start];
-        if(CFStringIsSurrogateHighCharacter(c) && start + 1 < end)
-            c = CFStringGetLongCharacterForSurrogatePair(c, [word characterAtIndex:start + 1]);
-        if(!isInvisibleCharacter(c))
-            break;
-        start += c > 0xFFFF ? 2 : 1;
-    }
-    while(end > start) {
-        UTF32Char c = [word characterAtIndex:end - 1];
-        NSUInteger length = 1;
-        if(CFStringIsSurrogateLowCharacter(c) && end - 1 > start) {
-            c = CFStringGetLongCharacterForSurrogatePair([word characterAtIndex:end - 2], c);
-            length = 2;
-        }
-        if(!isInvisibleCharacter(c))
-            break;
-        end -= length;
-    }
-    return NSMakeRange(start, end - start);
-}
-
-static NSString *codePointsOf(NSString *word) {
-    NSMutableArray *codePoints = [[NSMutableArray alloc] init];
-    NSData *utf32 = [word dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
-    const uint32_t *chars = (const uint32_t *)utf32.bytes;
-    for(NSUInteger i = 0; i < utf32.length / 4; i++)
-        [codePoints addObject:[NSString stringWithFormat:@"U+%04X", chars[i]]];
-    return [codePoints componentsJoinedByString:@" "];
-}
-
-// For finding other characters that keep a word from matching: logs words that are an emote name once everything but
-// letters and digits is taken out. Only the first few, and words aren't looked at after that.
-static void logNearMiss(NSString *word, NSDictionary<NSString *, FMEmote *> *nameRegistry) {
-    static atomic_int logged;
-    if(atomic_load(&logged) >= 10 || [word rangeOfCharacterFromSet:[NSCharacterSet alphanumericCharacterSet].invertedSet].location == NSNotFound)
-        return;
-    NSString *stripped = [[word componentsSeparatedByCharactersInSet:[NSCharacterSet alphanumericCharacterSet].invertedSet] componentsJoinedByString:@""];
-    if(stripped.length && nameRegistry[stripped] && atomic_fetch_add(&logged, 1) < 10)
-        FMLog("Word looks like emote %@ but doesn't match: %@", stripped, codePointsOf(word));
-}
-
-// Splits text at emote names, but only if it contains one: returns NO without calling either block otherwise.
-// afterEmote: the text comes right after an emote, which a zero-width emote at its start goes over.
-static BOOL splitTextAtEmotes(NSString *text, NSDictionary<NSString *, FMEmote *> *nameRegistry, BOOL afterEmote, void (^onText)(NSString *text), void (^onEmote)(NSString *name, NSString *emoteID)) {
-    // Split at every space, even one a combining mark like U+034F follows: componentsSeparatedByString: doesn't, since
-    // it compares composed sequences, so "LOL \u034f" would stay one word
-    NSMutableArray<NSString *> *words = [[NSMutableArray alloc] init];
-    NSUInteger wordStart = 0;
-    for(NSUInteger i = 0; i <= text.length; i++) {
-        if(i == text.length || [text characterAtIndex:i] == ' ') {
-            [words addObject:[text substringWithRange:NSMakeRange(wordStart, i - wordStart)]];
-            wordStart = i + 1;
-        }
-    }
-    NSMutableString *pendingText = [[NSMutableString alloc] init];
-    BOOL foundEmote = NO, lastWasEmote = afterEmote;
-    for(NSUInteger i = 0; i < words.count; i++) {
-        NSString *word = words[i];
-        NSRange nameRange = NSMakeRange(0, word.length);
-        FMEmote *emote = nameRegistry[word];
-        if(!emote && word.length) {
-            nameRange = visibleRange(word);
-            if(nameRange.length < word.length && nameRange.length)
-                emote = nameRegistry[[word substringWithRange:nameRange]];
-            if(!emote)
-                logNearMiss(word, nameRegistry);
-        }
-
-        if(emote) {
-            foundEmote = YES;
-            // Invisible characters around the name stay as text
-            [pendingText appendString:[word substringToIndex:nameRange.location]];
-            // A zero-width emote goes right after the emote it's drawn over, without the space between them
-            if(emote.isZeroWidth && lastWasEmote && [pendingText isEqualToString:@" "])
-                [pendingText setString:@""];
-            if(pendingText.length)
-                onText([pendingText copy]);
-            onEmote([word substringWithRange:nameRange], freemoteEmoteID(emote));
-            lastWasEmote = YES;
-            [pendingText setString:[word substringFromIndex:NSMaxRange(nameRange)]];
-        } else {
-            [pendingText appendString:word];
-        }
-        if(i + 1 < words.count)
-            [pendingText appendString:@" "];
-    }
-
-    if(foundEmote && pendingText.length)
-        onText([pendingText copy]);
-    return foundEmote;
-}
-
 static NSArray *substituteEmoteNamesWithEmoteTokens(NSArray *tokens, NSDictionary<NSString *, FMEmote *> *nameRegistry) {
     if(nameRegistry.count == 0)
         return tokens;
@@ -199,12 +95,10 @@ static NSArray *substituteEmoteNamesWithEmoteTokens(NSArray *tokens, NSDictionar
         i = NSMaxRange(run) - 1;
 
         // flags is non-null in Kotlin and holds per-token AutoMod levels, so text keeps the flags of the token it
-        // came from, split at token ends. Pieces start where the last one ended (the space dropped before a
-        // zero-width emote comes before an emote, not a piece), and emotes are looked up from there.
-        __block NSUInteger cursor = 0;
+        // came from, split at token ends.
         BOOL afterEmote = [newTokens.lastObject isKindOfClass:EmoteToken];
-        BOOL foundEmote = splitTextAtEmotes(text, nameRegistry, afterEmote, ^(NSString *piece) {
-            NSUInteger start = cursor, end = MIN(text.length, cursor + piece.length);
+        BOOL foundEmote = FMSplitTextAtEmotes(text, nameRegistry, afterEmote, ^(NSString *piece, NSUInteger start) {
+            NSUInteger end = start + piece.length;
             for(NSUInteger n = 0; n < ends.count && start < end; n++) {
                 NSUInteger tokenEnd = ends[n].unsignedIntegerValue;
                 if(tokenEnd <= start)
@@ -214,12 +108,8 @@ static NSArray *substituteEmoteNamesWithEmoteTokens(NSArray *tokens, NSDictionar
                 [newTokens addObject:[[TextToken alloc] initWithText:[text substringWithRange:NSMakeRange(start, pieceEnd - start)] flags:flags]];
                 start = pieceEnd;
             }
-            cursor = end;
-        }, ^(NSString *name, NSString *emoteID) {
-            NSRange range = [text rangeOfString:name options:NSLiteralSearch range:NSMakeRange(cursor, text.length - cursor)];
-            if(range.location != NSNotFound)
-                cursor = NSMaxRange(range);
-            [newTokens addObject:[[EmoteToken alloc] initWithText:name id:emoteID]];
+        }, ^(NSString *name, NSUInteger location, FMEmote *emote) {
+            [newTokens addObject:[[EmoteToken alloc] initWithText:name id:freemoteEmoteID(emote)]];
         });
         if(!foundEmote)
             [newTokens addObjectsFromArray:[tokens subarrayWithRange:run]];
@@ -394,10 +284,10 @@ static NSArray *addEmotesToFragments(NSArray *fragments, NSDictionary<NSString *
 
         NSDictionary *previousContent = [newFragments.lastObject isKindOfClass:[NSDictionary class]] ? newFragments.lastObject[@"content"] : nil;
         BOOL afterEmote = [previousContent isKindOfClass:[NSDictionary class]] && [@"Emote" isEqual:previousContent[@"__typename"]];
-        BOOL foundEmote = splitTextAtEmotes(fragment[@"text"], nameRegistry, afterEmote, ^(NSString *text) {
+        BOOL foundEmote = FMSplitTextAtEmotes(fragment[@"text"], nameRegistry, afterEmote, ^(NSString *text, NSUInteger location) {
             [newFragments addObject:@{@"__typename": @"MessageFragment", @"text": text, @"content": [NSNull null]}];
-        }, ^(NSString *name, NSString *emoteID) {
-            [newFragments addObject:@{@"__typename": @"MessageFragment", @"text": name, @"content": @{@"__typename": @"Emote", @"emoteID": emoteID, @"setID": @"", @"token": name}}];
+        }, ^(NSString *name, NSUInteger location, FMEmote *emote) {
+            [newFragments addObject:@{@"__typename": @"MessageFragment", @"text": name, @"content": @{@"__typename": @"Emote", @"emoteID": freemoteEmoteID(emote), @"setID": @"", @"token": name}}];
             (*emoteCount)++;
         });
         if(!foundEmote)
@@ -451,10 +341,6 @@ static void addEmotesToChatHistory(id json, BOOL waitForEmotes) {
         addEmotesToChatHistory(value, waitForEmotes);
 }
 
-static NSUInteger codePointCount(NSString *text) {
-    return [text lengthOfBytesUsingEncoding:NSUTF32LittleEndianStringEncoding] / 4;
-}
-
 // Marks that join onto the character before them, like U+034F, which chatters add to get around the duplicate message
 // check. After a space or an emote they'd glue the two into one composed sequence for anything that splits by those,
 // so they're taken out there: they're invisible anyway.
@@ -486,7 +372,7 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
             [newFragments addObject:fragment];
             continue;
         }
-        NSUInteger length = codePointCount(text);
+        NSUInteger length = FMCodePointCount(text);
         NSDictionary *emote = fragment[@"emote"];
         if(!FMIsNull(emote) || !FMIsNull(fragment[@"mention"])) {
             // Twitch's emotes move up by whatever was taken out before them (their ID has the position too)
@@ -507,15 +393,16 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
         }
 
         NSString *fragmentType = fragment[@"__typename"] ?: @"VideoCommentMessageFragment";
-        void (^addText)(NSString *) = ^(NSString *piece) {
+        void (^addText)(NSString *, NSUInteger) = ^(NSString *piece, NSUInteger location) {
             piece = withoutJoinedMarks(piece, afterEmote);
             if(piece.length)
                 [newFragments addObject:@{@"__typename": fragmentType, @"text": piece, @"emote": [NSNull null], @"mention": [NSNull null]}];
-            offset += codePointCount(piece);
+            offset += FMCodePointCount(piece);
             afterEmote = NO;
         };
-        BOOL foundEmote = splitTextAtEmotes(text, nameRegistry, afterEmote, addText, ^(NSString *name, NSString *emoteID) {
-            NSUInteger nameLength = codePointCount(name);
+        BOOL foundEmote = FMSplitTextAtEmotes(text, nameRegistry, afterEmote, addText, ^(NSString *name, NSUInteger location, FMEmote *ourEmote) {
+            NSString *emoteID = freemoteEmoteID(ourEmote);
+            NSUInteger nameLength = FMCodePointCount(name);
             // Apollo caches EmbeddedEmotes by ID, so it includes the position: with just the emote ID, every use of
             // the emote would share the from/to of whichever comment loaded last
             NSString *embeddedID = [NSString stringWithFormat:@"%@;%lu;%lu", emoteID, (unsigned long)offset, (unsigned long)(offset + nameLength - 1)];
@@ -533,7 +420,7 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
                 offset += length;
                 afterEmote = NO;
             } else {
-                addText(text);
+                addText(text, 0);
             }
         }
     }
@@ -1464,19 +1351,11 @@ static NSIndexSet *ircEmotePositions(NSString *emotes) {
 static NSString *ircEmotesForText(NSString *text, NSDictionary<NSString *, FMEmote *> *nameRegistry, NSIndexSet *taken, NSUInteger *emoteCount) {
     NSMutableArray<NSString *> *emoteIDs = [[NSMutableArray alloc] init];
     NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *ranges = [[NSMutableDictionary alloc] init];
-    // Where the next piece starts in the text. The pieces leave out the space before a zero-width emote, so emotes
-    // are looked up from there rather than counted.
-    __block NSUInteger cursor = 0;
-    splitTextAtEmotes(text, nameRegistry, NO, ^(NSString *piece) {
-        cursor = MIN(text.length, cursor + piece.length);
-    }, ^(NSString *name, NSString *emoteID) {
-        NSRange range = [text rangeOfString:name options:NSLiteralSearch range:NSMakeRange(cursor, text.length - cursor)];
-        if(range.location == NSNotFound)
-            return;
-        cursor = NSMaxRange(range);
-        NSUInteger from = codePointCount([text substringToIndex:range.location]), length = codePointCount(name);
+    FMSplitTextAtEmotes(text, nameRegistry, NO, ^(NSString *piece, NSUInteger location) {}, ^(NSString *name, NSUInteger location, FMEmote *emote) {
+        NSUInteger from = FMCodePointCount([text substringToIndex:location]), length = FMCodePointCount(name);
         if([taken intersectsIndexesInRange:NSMakeRange(from, length)])
             return;
+        NSString *emoteID = freemoteEmoteID(emote);
         if(!ranges[emoteID]) {
             ranges[emoteID] = [[NSMutableArray alloc] init];
             [emoteIDs addObject:emoteID];
