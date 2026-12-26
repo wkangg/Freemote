@@ -384,7 +384,7 @@ static NSArray *addEmotesToFragments(NSArray *fragments, NSDictionary<NSString *
     for(NSDictionary *fragment in fragments) {
         // Plain text fragments have no content
         if(![fragment isKindOfClass:[NSDictionary class]] || ![fragment[@"text"] isKindOfClass:[NSString class]]
-           || (fragment[@"content"] && fragment[@"content"] != [NSNull null])) {
+           || !FMIsNull(fragment[@"content"])) {
             [newFragments addObject:fragment];
             continue;
         }
@@ -2240,7 +2240,7 @@ static BOOL updateReplayRows(ThemeableTableView *table, NSOrderedSet<NSString *>
 %hook ThemeableTableView
 
 %property (nonatomic, strong) NSOrderedSet *freemote_commentIDs;
-%property (nonatomic, strong) NSNumber *freemote_reloading;
+%property (nonatomic, assign) BOOL freemote_reloading;
 %property (nonatomic, strong) UIView *freemote_cover;
 
 - (void)reloadData {
@@ -2254,8 +2254,8 @@ static BOOL updateReplayRows(ThemeableTableView *table, NSOrderedSet<NSString *>
     // Set first: if UIKit reloads the table during the update, nothing is new and it's a full reload
     [self setFreemote_commentIDs:commentIDs];
     // Until a full reload is laid out, the rows on screen aren't the ones in `shown`
-    if([[self freemote_reloading] boolValue] || !updateReplayRows(table, shown, commentIDs)) {
-        [self setFreemote_reloading:@YES];
+    if([self freemote_reloading] || !updateReplayRows(table, shown, commentIDs)) {
+        [self setFreemote_reloading:YES];
         FMLogFirst(10, "VOD chat reloaded: %lu comments, then %lu", (unsigned long)shown.count, (unsigned long)commentIDs.count);
         %orig;
     }
@@ -2263,8 +2263,8 @@ static BOOL updateReplayRows(ThemeableTableView *table, NSOrderedSet<NSString *>
 
 - (void)layoutSubviews {
     %orig;
-    if([[self freemote_reloading] boolValue])
-        [self setFreemote_reloading:@NO];
+    if([self freemote_reloading])
+        [self setFreemote_reloading:NO];
 }
 
 // While covered, the rows have already moved under the picture, so a tap on a row's menu button could open the menu (jump,

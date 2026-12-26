@@ -80,7 +80,7 @@
 
 @interface ThemeableTableView : UITableView
 @property (nonatomic, strong) NSOrderedSet *freemote_commentIDs; // %property: the VOD chat comments it shows
-@property (nonatomic, strong) NSNumber *freemote_reloading; // %property: a BOOL, a full reload isn't laid out yet
+@property (nonatomic, assign) BOOL freemote_reloading; // %property: a full reload isn't laid out yet
 @property (nonatomic, strong) UIView *freemote_cover; // %property: a picture of the old rows, shown until new ones are ready
 @end
 
