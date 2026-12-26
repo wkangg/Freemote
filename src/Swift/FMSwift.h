@@ -15,8 +15,9 @@ id swiftIvar(id object, const char *name);
 const uint8_t *ivarAddress(id object, const char *name);
 // A Swift String's value, or nil for a kind this doesn't read
 NSString *swiftString(const uint8_t *value);
-// A Swift [Int: SomeClass] as an NSDictionary, or nil for a kind this doesn't read
-NSDictionary<NSNumber *, id> *swiftIntKeyedDictionary(const uint8_t *value);
+// One value in a Swift [Int: SomeClass]. If neighbors is supplied, it gets the full map when an adjacent
+// key is present, and may be nil otherwise.
+id swiftIntKeyedObject(const uint8_t *value, NSInteger index, NSDictionary **neighbors);
 
 #pragma mark - Methods
 

@@ -41,28 +41,8 @@ static BOOL isSwiftDictionaryStorage(Class cls) {
     return NO;
 }
 
-// A Swift [Int: SomeClass] as an NSDictionary, or nil for a kind this doesn't read. It's one reference to storage laid out
-// as the Swift ABI fixes it: the count at 16, log2 of the bucket count at 32, the keys and values at 48 and 56, and a
-// bitmap of the buckets in use from 64.
-NSDictionary<NSNumber *, id> *swiftIntKeyedDictionary(const uint8_t *value) {
-    uint64_t reference = *(const uint64_t *)value;
-    // Bits 62 and 63 are an NSDictionary it was bridged from, which one built in Swift isn't
-    if(reference < FMLeastValidPointer || reference >> 62)
-        return nil;
-    const uint8_t *storage = (const uint8_t *)(uintptr_t)reference;
-    // Held while it's read, so a change to the property meanwhile copies it rather than freeing it
-    __attribute__((objc_precise_lifetime)) id owner = (__bridge id)(void *)storage;
-    if(!isSwiftDictionaryStorage(object_getClass(owner)))
-        return nil;
-    NSInteger count = *(const NSInteger *)(storage + 16);
-    int8_t scale = *(const int8_t *)(storage + 32);
-    if(!count)
-        return @{};
-    if(count < 0 || scale < 0 || scale > 24 || count > (1L << scale))
-        return nil;
-    const NSInteger *keys = *(const NSInteger *const *)(storage + 48);
-    void *const *values = *(void *const *const *)(storage + 56);
-    const uint64_t *bitmap = (const uint64_t *)(storage + 64);
+static NSDictionary *readIntKeyedDictionary(const NSInteger *keys, void *const *values, const uint64_t *bitmap,
+                                            NSInteger count, int8_t scale) {
     NSMutableDictionary<NSNumber *, id> *dictionary = [NSMutableDictionary dictionaryWithCapacity:count];
     for(NSUInteger bucket = 0; bucket < (1UL << scale) && dictionary.count < (NSUInteger)count; bucket++) {
         id element = (bitmap[bucket / 64] >> (bucket % 64)) & 1 ? (__bridge id)values[bucket] : nil;
@@ -70,6 +50,57 @@ NSDictionary<NSNumber *, id> *swiftIntKeyedDictionary(const uint8_t *value) {
             dictionary[@(keys[bucket])] = element;
     }
     return dictionary.count == (NSUInteger)count ? dictionary : nil;
+}
+
+// A Swift [Int: SomeClass] is one reference to storage laid out as the Swift ABI fixes it: the count at 16,
+// log2 of the bucket count at 32, the keys and values at 48 and 56, and a bitmap of the buckets in use from 64.
+id swiftIntKeyedObject(const uint8_t *value, NSInteger index, NSDictionary **neighbors) {
+    if(neighbors)
+        *neighbors = nil;
+    uint64_t reference = *(const uint64_t *)value;
+    // Bits 62 and 63 are an NSDictionary it was bridged from, which one built in Swift isn't
+    if(reference < FMLeastValidPointer || reference >> 62)
+        return nil;
+    const uint8_t *storage = (const uint8_t *)(uintptr_t)reference;
+    // Hold the storage only for this read, including the retain of the result.
+    __attribute__((objc_precise_lifetime)) id owner = (__bridge id)(void *)storage;
+    if(!isSwiftDictionaryStorage(object_getClass(owner)))
+        return nil;
+    NSInteger count = *(const NSInteger *)(storage + 16);
+    int8_t scale = *(const int8_t *)(storage + 32);
+    if(count <= 0 || scale < 0 || scale > 24 || count > (1L << scale))
+        return nil;
+    const NSInteger *keys = *(const NSInteger *const *)(storage + 48);
+    void *const *values = *(void *const *const *)(storage + 56);
+    const uint64_t *bitmap = (const uint64_t *)(storage + 64);
+    if(!keys || !values)
+        return nil;
+
+    // Check for duplicate keys without boxing every index. Convert the whole map if a key falls outside
+    // the bitset or the caller needs adjacent entries.
+    uint64_t seen[16] = {0};
+    void *match = NULL;
+    NSInteger remaining = count;
+    for(NSUInteger bucket = 0; bucket < (1UL << scale); bucket++) {
+        if(!((bitmap[bucket / 64] >> (bucket % 64)) & 1))
+            continue;
+        NSInteger key = keys[bucket];
+        if((NSUInteger)key >= sizeof(seen) * 8 || (neighbors && (index == key - 1 || index == key + 1))) {
+            NSDictionary *dictionary = readIntKeyedDictionary(keys, values, bitmap, count, scale);
+            if(neighbors)
+                *neighbors = dictionary;
+            return dictionary[@(index)];
+        }
+        uint64_t bit = 1ULL << (key % 64);
+        if(!values[bucket] || (seen[key / 64] & bit))
+            return nil;
+        seen[key / 64] |= bit;
+        if(key == index)
+            match = values[bucket];
+        if(--remaining == 0)
+            return (__bridge id)match;
+    }
+    return nil;
 }
 
 // The vtable entry for the Swift method behind an ObjC method: the ObjC method is a thunk that calls it directly, so
