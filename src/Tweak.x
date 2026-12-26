@@ -420,8 +420,13 @@ static NSArray *addEmotesToVideoCommentFragments(NSArray *fragments, NSDictionar
     // Real messages never end in whitespace, and taking the marks out can leave some (in "LOL \u034f")
     NSDictionary *last = newFragments.lastObject;
     if([last isKindOfClass:[NSDictionary class]] && [last[@"text"] isKindOfClass:[NSString class]] && FMIsNull(last[@"emote"]) && FMIsNull(last[@"mention"])) {
+        static NSCharacterSet *nonWhitespace;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            nonWhitespace = [NSCharacterSet whitespaceCharacterSet].invertedSet;
+        });
         NSString *lastText = last[@"text"];
-        NSRange end = [lastText rangeOfCharacterFromSet:[NSCharacterSet whitespaceCharacterSet].invertedSet options:NSBackwardsSearch];
+        NSRange end = [lastText rangeOfCharacterFromSet:nonWhitespace options:NSBackwardsSearch];
         NSUInteger keep = end.location == NSNotFound ? 0 : NSMaxRange(end);
         if(keep < lastText.length && (keep || newFragments.count > 1)) {
             [newFragments removeLastObject];
