@@ -1,11 +1,22 @@
 #import "FMEmote.h"
+#import <os/lock.h>
+#import <stdatomic.h>
 
-@implementation FMEmote
+@implementation FMEmote {
+    // Keep the original provider ID (without our registry suffix) and format, even if the public properties change.
+    NSString *_urlID;
+    NSString *_sevenTVExtension;
+    os_unfair_lock _urlLock;
+    atomic_bool _needsImage1x, _needsImage2x, _needsPageURL;
+}
+
+@synthesize image1x = _image1x, image2x = _image2x, pageURL = _pageURL;
 
 - (instancetype)initWithDictData:(NSDictionary *)data emoteType:(EmoteType)type {
     self = [super init];
 
     if(self) {
+        _urlLock = (os_unfair_lock)OS_UNFAIR_LOCK_INIT;
         _emoteType = type;
 
         if(type == SevenTV || type == SevenTVGlobal)
@@ -38,9 +49,7 @@
             if(data[@"images"][@"2x"] && [data[@"images"][@"2x"] isKindOfClass:[NSString class]])
                 _image2x = [NSURL URLWithString:data[@"images"][@"2x"]];
         } else {
-            _pageURL = [NSURL URLWithString:[@"https://betterttv.com/emotes/" stringByAppendingString:_emoteID]];
-            _image1x = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.betterttv.net/emote/%@/1x", _emoteID]];
-            _image2x = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.betterttv.net/emote/%@/2x", _emoteID]];
+            [self prepareURLsForID:_emoteID];
             // BTTV only gives a size for emotes that aren't square, like AngelThump's 84x28
             if([data[@"width"] isKindOfClass:[NSNumber class]] && [data[@"height"] isKindOfClass:[NSNumber class]]
                && [data[@"height"] doubleValue] > 0)
@@ -79,13 +88,70 @@
            && [file[@"height"] isKindOfClass:[NSNumber class]] && [file[@"height"] doubleValue] > 0)
             _aspectRatio = [file[@"width"] doubleValue] / [file[@"height"] doubleValue];
     }
-    _pageURL = [NSURL URLWithString:[@"https://7tv.app/emotes/" stringByAppendingString:emoteID]];
-
+    [self prepareURLsForID:emoteID];
     // 7TV serves webp/avif plus gif (animated) or png (static); the app can only decode the latter
-    NSString *extension = _isAnimated ? @"gif" : @"png";
-    _image1x = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/1x.%@", emoteID, extension]];
-    _image2x = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/2x.%@", emoteID, extension]];
+    _sevenTVExtension = _isAnimated ? @"gif" : @"png";
     return YES;
+}
+
+- (void)prepareURLsForID:(NSString *)emoteID {
+    _urlID = [emoteID copy];
+    atomic_init(&_needsImage1x, true);
+    atomic_init(&_needsImage2x, true);
+    atomic_init(&_needsPageURL, true);
+}
+
+// Chat and the picker can request the same URL concurrently. Publish each result (including nil) once,
+// so subsequent reads don't need the lock. FFZ provides explicit URLs, so its flags stay clear.
+- (void)loadURL:(NSURL *__strong *)url pending:(atomic_bool *)pending scale:(NSString *)scale {
+    os_unfair_lock_lock(&_urlLock);
+    if(atomic_load(pending)) {
+        NSString *string;
+        if(!scale) {
+            NSString *prefix = _sevenTVExtension ? @"https://7tv.app/emotes/" : @"https://betterttv.com/emotes/";
+            string = [prefix stringByAppendingString:_urlID];
+        } else if(_sevenTVExtension) {
+            string = [NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/%@.%@", _urlID, scale, _sevenTVExtension];
+        } else {
+            string = [NSString stringWithFormat:@"https://cdn.betterttv.net/emote/%@/%@", _urlID, scale];
+        }
+        *url = [NSURL URLWithString:string];
+        atomic_store(pending, false);
+    }
+    os_unfair_lock_unlock(&_urlLock);
+}
+
+- (NSURL *)image1x {
+    if(atomic_load(&_needsImage1x))
+        [self loadURL:&_image1x pending:&_needsImage1x scale:@"1x"];
+    return _image1x;
+}
+
+- (void)setImage1x:(NSURL *)url {
+    _image1x = url;
+    atomic_store(&_needsImage1x, false);
+}
+
+- (NSURL *)image2x {
+    if(atomic_load(&_needsImage2x))
+        [self loadURL:&_image2x pending:&_needsImage2x scale:@"2x"];
+    return _image2x;
+}
+
+- (void)setImage2x:(NSURL *)url {
+    _image2x = url;
+    atomic_store(&_needsImage2x, false);
+}
+
+- (NSURL *)pageURL {
+    if(atomic_load(&_needsPageURL))
+        [self loadURL:&_pageURL pending:&_needsPageURL scale:nil];
+    return _pageURL;
+}
+
+- (void)setPageURL:(NSURL *)url {
+    _pageURL = url;
+    atomic_store(&_needsPageURL, false);
 }
 
 - (BOOL)isGlobal {
