@@ -86,6 +86,18 @@ test('native emotes win and exact matches can replace trimmed ones with the same
   expect(a.render(message)).toBe(message);
 });
 
+test('matching keeps code point offsets across repeated spaces, invisible edges and native overlaps', () => {
+  const {row, setEmotes} = chat(), a = row();
+  setEmotes(42, {K1: 'one', K2: 'two'});
+  for (const prefix of ['é', '😀']) {
+    const native = {start: 9, end: 9, id: 'native'};
+    const message = {body: prefix + '  \u200bK1\uFE0F K2 K1 ', emotes: [native]};
+    expect(a.render(message).emotes).toEqual([
+      native, {start: 4, end: 5, id: 'one'}, {start: 11, end: 12, id: 'one'}
+    ]);
+  }
+});
+
 test('recycled rows catch updates between render and subscription and detach on unmount', () => {
   const {row, setEmotes} = chat(), a = row();
   const first = {body: 'K1'}, second = {body: 'K2'};
