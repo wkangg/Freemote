@@ -63,6 +63,7 @@ SIDELOADED=1 IPA=/path/to/decrypted/Twitch.ipa make package
 | `src/Emotes/` | Third-party emote loading (BTTV, FFZ, 7TV), matching emote names in text, and the React Native chat patch (`FMReactNativePatch.js`, built into the dylib) |
 | `src/Chat/` | Recent messages history and channel points auto-claim |
 | `src/Settings/` | Settings storage, settings screen and log viewer |
+| `src/Swift/` | Reading Swift values and class metadata, and replacing vtable entries |
 | `src/Log/` | Debug log |
 
 ## Logs
