@@ -2,8 +2,10 @@
 #import "Log/FMLog.h"
 #import "FMUtilities.h"
 
-// How long a request can take before the last good response is used instead. Under FMHistoryEmoteTimeout, which includes
-// finding a video's channel first.
+// Give a fast request first chance. Only a copy saved in the last five minutes can supply names early,
+// since the picker can keep them for the visit. Older copies still help on failure or a long wait.
+#define FMRecentResponseDelay 0.1
+#define FMRecentResponseMaxAge 300
 #define FMSavedResponseDelay 2
 
 // How long an emote request can go without receiving anything before it fails
@@ -136,8 +138,7 @@ static id savedJSON(NSURL *file, FMResponseCheck check) {
     return check(json) ? json : nil;
 }
 
-// The response, or the last good one if it fails or takes longer than FMSavedResponseDelay: chat only waits a few seconds
-// for its emotes, and 7TV can take longer. The handler gets a late response too once it's in.
+// Chat only waits a few seconds for its emotes. If we use a saved copy the handler still gets the live answer.
 - (void)getJSON:(NSString *)urlString check:(FMResponseCheck)check forChannel:(BOOL)forChannel handler:(FMJSONHandler)handler {
     NSURL *url = [NSURL URLWithString:urlString], *file = savedResponseURL(url);
     dispatch_queue_t queue = requestQueue();
@@ -151,13 +152,24 @@ static id savedJSON(NSURL *file, FMResponseCheck check) {
         }
         handler(json, state);
     }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, FMSavedResponseDelay * NSEC_PER_SEC), queue, ^{
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, FMSavedResponseDelay * NSEC_PER_SEC);
+    dispatch_block_t useSaved = ^{
         id saved = finished ? nil : savedJSON(file, check);
         if(!saved)
             return;
         usedSaved = YES;
         FMLog("Using the saved copy of %@ (slow response)", url);
         handler(saved, FMRequestPending);
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(FMRecentResponseDelay * NSEC_PER_SEC)), queue, ^{
+        if(finished)
+            return;
+        NSDate *modified = [NSFileManager.defaultManager attributesOfItemAtPath:file.path error:nil].fileModificationDate;
+        NSTimeInterval age = -modified.timeIntervalSinceNow;
+        if(modified && age >= 0 && age <= FMRecentResponseMaxAge)
+            useSaved();
+        else
+            dispatch_after(deadline, queue, useSaved);
     });
 }
 
@@ -172,6 +184,8 @@ static id savedJSON(NSURL *file, FMResponseCheck check) {
         dispatch_async(queue, ^{
             if(!error && status == 404 && forChannel) {
                 FMLog("No account at %@ (%.1fs)", url, duration);
+                if(file)
+                    [NSFileManager.defaultManager removeItemAtURL:file error:nil];
                 handler(nil, FMRequestSucceeded);
                 return;
             }

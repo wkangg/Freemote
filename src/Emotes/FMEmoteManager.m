@@ -113,10 +113,16 @@ enum { FMEmoteBucketCount = 64 };
 - (void)loadList:(NSUInteger)index channelID:(NSString *)channelID loads:(dispatch_group_t)loads request:(void (^)(FMJSONHandler))request parse:(NSArray<FMEmote *> *(^)(id info))parse {
     dispatch_group_enter(loads);
     __block BOOL answered = NO;
+    __block id pendingInfo = nil;
     [self sendRequest:request failures:0 handler:^(id info, FMRequestState state) {
-        // Whatever was saved came with the first answer
-        if(answered && state != FMRequestSucceeded)
-            return;
+        // Compare before building a second set of emotes. Don't retain a large response across retries.
+        if(answered) {
+            BOOL unchanged = [pendingInfo isEqual:info];
+            pendingInfo = nil;
+            if(state != FMRequestSucceeded || unchanged)
+                return;
+        } else if(state == FMRequestPending)
+            pendingInfo = info;
         BOOL first = !answered;
         answered = YES;
         NSArray<FMEmote *> *emotes = info ? parse(info) : @[];
