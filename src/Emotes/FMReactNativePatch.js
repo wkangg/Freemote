@@ -7,20 +7,21 @@
   }
 
   // freemote_<emote ID>_<width per 100 of height>, for an emote that isn't square
+  var emoteRatioPattern = /^freemote_[A-Za-z0-9]+_([0-9]+)$/;
   function aspectRatio(emoteID) {
-    var match = typeof emoteID === 'string' && /^freemote_[A-Za-z0-9]+_([0-9]+)$/.exec(emoteID);
+    var match = typeof emoteID === 'string' && emoteRatioPattern.exec(emoteID);
     return match ? Number(match[1]) / 100 : 0;
   }
 
   function styleHeight(style) {
     if (Array.isArray(style)) {
-      var height;
-      for (var i = 0; i < style.length; i++) {
-        var styleHeightAt = styleHeight(style[i]);
-        if (styleHeightAt !== undefined)
-          height = styleHeightAt;
+      // The last numeric height wins, including in nested style arrays.
+      for (var i = style.length - 1; i >= 0; i--) {
+        var height = styleHeight(style[i]);
+        if (height !== undefined)
+          return height;
       }
-      return height;
+      return undefined;
     }
     return style && typeof style === 'object' && typeof style.height === 'number' ? style.height : undefined;
   }
