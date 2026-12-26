@@ -79,22 +79,26 @@
 
   // Messages that came in before their channel's emotes loaded are drawn without them, so native sends each channel's
   // emote names here as they load (see sendEmoteTable in Tweak.x), and chat rows add the ones their message is missing.
-  var emoteTables = new Map(); // channel ID -> Map(name -> our emote ID)
+  var emoteTables = new Map(); // channel ID -> names and messages matched against them
   var tableListeners = new Map(); // channel ID -> Set(listener)
   var loggedMissingTable = false;
 
   function setEmotes(channelID, names) {
-    var table = new Map();
+    var ids = new Map();
     for (var name in names) {
       if (Object.prototype.hasOwnProperty.call(names, name) && typeof names[name] === 'string')
-        table.set(name, names[name]);
+        ids.set(name, names[name]);
     }
     channelID = String(channelID);
-    emoteTables.set(channelID, table);
+    var table = emoteTables.get(channelID);
+    if (!table)
+      emoteTables.set(channelID, table = {messages: new WeakMap(), version: 0});
+    table.ids = ids;
+    table.version++;
     var listeners = tableListeners.get(channelID);
     if (listeners)
       listeners.forEach(function (listener) {
-        listener();
+        listener(table);
       });
   }
 
@@ -106,10 +110,10 @@
   }
 
   // A message's emotes are {id, start, end} in code points of its body, end included, like the IRC emotes tag.
-  // Returns them plus ours in words they don't cover yet, or null if there are none to add.
-  function emotesWithOurs(body, emotes, table) {
+  // Returns ours in words they don't cover yet.
+  function matchingEmotes(body, emotes, table) {
     var chars = Array.from(body), taken = [], added = [];
-    if (Array.isArray(emotes)) {
+    if (emotes) {
       emotes.forEach(function (emote) {
         if (emote && typeof emote.start === 'number' && typeof emote.end === 'number')
           for (var i = Math.max(0, emote.start); i <= emote.end && i < chars.length; i++)
@@ -140,25 +144,50 @@
       if (free)
         added.push({id: id, start: start, end: end - 1});
     }
-    return added.length ? (Array.isArray(emotes) ? emotes : []).concat(added) : null;
+    return added;
   }
 
-  // The message with our emotes added, or the same message if it has them all. Kept per message and table, so a row's
-  // message only changes when the table does.
-  var messagesWithOurEmotes = new WeakMap();
-  function messageWithOurEmotes(message, table) {
-    if (!table || !message || typeof message !== 'object' || typeof message.body !== 'string')
-      return message;
-    var cached = messagesWithOurEmotes.get(message);
-    if (cached && cached.table === table)
-      return cached.message;
-    var emotes = emotesWithOurs(message.body, message.emotes, table), result = message;
-    if (emotes) {
-      result = Object.assign(Object.create(Object.getPrototypeOf(message)), message);
-      result.emotes = emotes;
+  // The original emotes are always the prefix of a patched message's emotes.
+  function sameMatches(added, previous, offset) {
+    if (!Array.isArray(previous))
+      return !added.length;
+    if (previous.length !== offset + added.length)
+      return false;
+    for (var i = 0; i < added.length; i++) {
+      var old = previous[offset + i], match = added[i];
+      if (old.id !== match.id || old.start !== match.start || old.end !== match.end)
+        return false;
     }
-    messagesWithOurEmotes.set(message, {table: table, message: result});
-    return result;
+    return true;
+  }
+
+  // Check once per message per table update, reusing the row's message if the same emotes still match.
+  function messageWithOurEmotes(message, table) {
+    try {
+      if (!table || !message || typeof message !== 'object' || typeof message.body !== 'string')
+        return message;
+      var cached = table.messages.get(message);
+      if (cached && cached.version === table.version)
+        return cached.message;
+      var original = Array.isArray(message.emotes) ? message.emotes : null;
+      var added = matchingEmotes(message.body, original, table.ids);
+      if (cached && sameMatches(added, cached.message.emotes, original ? original.length : 0)) {
+        cached.version = table.version;
+        return cached.message;
+      }
+      var result = message;
+      if (added.length) {
+        result = Object.assign(Object.create(Object.getPrototypeOf(message)), message);
+        result.emotes = original ? original.concat(added) : added;
+      }
+      table.messages.set(message, {version: table.version, message: result});
+      return result;
+    } catch (e) {
+      if (!loggedError)
+        log("Couldn't add emotes to a React Native chat row: " + e);
+      loggedError = true;
+      return message;
+    }
   }
 
   // A message deleted by a moderator (CLEARMSG, or a timeout or ban of its sender) gets deleted: true, and the row
@@ -212,6 +241,8 @@
     function FreemoteChatMessageRow(props) {
       var channelID = props && props.channelID != null ? String(props.channelID) : null;
       var table = channelID ? emoteTables.get(channelID) : undefined;
+      var version = table && table.version;
+      var message = props && props.message, matched = messageWithOurEmotes(message, table);
       var forceUpdate = React.useReducer(function (n) {
         return n + 1;
       }, 0)[1];
@@ -221,27 +252,26 @@
         var listeners = tableListeners.get(channelID);
         if (!listeners)
           tableListeners.set(channelID, listeners = new Set());
-        listeners.add(forceUpdate);
-        // A table that came in between drawing the row and now
-        if (emoteTables.get(channelID) !== table)
-          forceUpdate();
+        function update(nextTable) {
+          // Deletion notifications have no table.
+          if (!nextTable || messageWithOurEmotes(message, nextTable) !== matched)
+            forceUpdate();
+        }
+        listeners.add(update);
+        // The table may have changed between drawing the row and subscribing.
+        var latest = emoteTables.get(channelID);
+        if (latest && latest.version !== version)
+          update(latest);
         return function () {
-          listeners.delete(forceUpdate);
+          listeners.delete(update);
         };
-      }, [channelID]);
+      }, [channelID, message, matched]);
 
       if (!table && emoteTables.size && !loggedMissingTable) {
         loggedMissingTable = true;
         log('Chat row for channel ' + channelID + " has no emote table (have " + Array.from(emoteTables.keys()).join(', ') + ')');
       }
-      var message = props && props.message, newMessage = message, DeletedView = null;
-      try {
-        newMessage = messageWithOurEmotes(message, table);
-      } catch (e) {
-        if (!loggedError)
-          log("Couldn't add emotes to a React Native chat row: " + e);
-        loggedError = true;
-      }
+      var newMessage = matched, DeletedView = null;
       try {
         var deletedInHistory = newMessage && typeof newMessage === 'object' && newMessage.id != null && deletedHistoryIDs.has(String(newMessage.id));
         if (newMessage && typeof newMessage === 'object' && (newMessage.deleted || deletedInHistory) && globalThis.freemoteKeepDeletedMessages !== false && (DeletedView = deletedRowView())) {
