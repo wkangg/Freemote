@@ -38,6 +38,7 @@ function chat() {
           state.cleanup = state.effect();
           state.effect = null;
         }
+        state.dimmed = element.type === 'view';
         return (element.child || element).props.message;
       }
     };
@@ -123,4 +124,89 @@ test('a shared message keeps separate channel matches through dropped and restor
   expect(a.render(message)).toBe(message);
   expect(b.updates).toBe(0);
   expect(b.render(message, '43')).toBe(other);
+});
+
+test('a new table refreshes changed message fields even when the match stays put', () => {
+  const {row, setEmotes} = chat(), a = row();
+  const message = {body: 'K1 hello', user: 'first', deleted: false};
+  const refresh = () => setEmotes(42, {K1: 'one'});
+  refresh();
+  const first = a.render(message);
+  message.body = 'K1 edited';
+  refresh();
+  expect(a.updates).toBe(1);
+  expect(a.render(message).body).toBe('K1 edited');
+  expect(first.body).toBe('K1 hello');
+  message.deleted = true;
+  refresh();
+  expect(a.updates).toBe(2);
+  expect(a.render(message).deleted).toBe(false);
+  expect(a.dimmed).toBe(true);
+  message.deleted = false;
+  refresh();
+  a.render(message);
+  expect(a.dimmed).toBe(false);
+  message.user = 'second';
+  refresh();
+  expect(a.render(message).user).toBe('second');
+  delete message.user;
+  refresh();
+  expect(a.render(message)).not.toHaveProperty('user');
+  message.badges = [];
+  refresh();
+  const latest = a.render(message);
+  expect(latest).not.toHaveProperty('user');
+  expect(latest.badges).toBe(message.badges);
+  refresh();
+  expect(a.updates).toBe(6);
+  expect(a.render(message)).toBe(latest);
+});
+
+test('native emotes can change or take over a previously added match', () => {
+  const {row, setEmotes} = chat(), a = row();
+  const message = {body: 'K1 K2', emotes: [{id: 'native', start: 0, end: 1}]};
+  const refresh = () => setEmotes(42, {K1: 'one', K2: 'two'});
+  refresh();
+  const first = a.render(message);
+  message.emotes[0] = {id: 'replacement', start: 0, end: 1};
+  refresh();
+  expect(a.updates).toBe(1);
+  const second = a.render(message);
+  expect(second.emotes[0]).toBe(message.emotes[0]);
+  expect(first.emotes[0].id).toBe('native');
+  message.emotes[0].id = 'edited';
+  refresh();
+  expect(a.updates).toBe(2);
+  expect(a.render(message)).not.toBe(second);
+  message.emotes.push({id: 'native2', start: 3, end: 4});
+  refresh();
+  expect(a.updates).toBe(3);
+  expect(a.render(message)).toBe(message);
+});
+
+test('rapid changes follow the last table through recycling and stop on unmount', () => {
+  const {row, setEmotes} = chat(), a = row(), b = row();
+  const first = {body: 'K1'}, second = {body: 'K2'};
+  setEmotes(42, {K1: 'one'});
+  a.render(first);
+  b.render(first);
+  setEmotes(42, {});
+  setEmotes(42, {K1: 'again'});
+  setEmotes(42, {K1: 'last'});
+  expect(a.updates).toBeGreaterThan(0);
+  expect(b.updates).toBeGreaterThan(0);
+  const last = a.render(first);
+  expect(last.emotes[0].id).toBe('last');
+  expect(b.render(first)).toBe(last);
+  a.render(second);
+  b.cleanup();
+  const counts = [a.updates, b.updates];
+  setEmotes(42, {K1: 'different'});
+  expect([a.updates, b.updates]).toEqual(counts);
+  setEmotes(42, {K2: 'two'});
+  expect(a.updates).toBe(counts[0] + 1);
+  expect(a.render(second).emotes[0].id).toBe('two');
+  a.cleanup();
+  setEmotes(42, {});
+  expect([a.updates, b.updates]).toEqual([counts[0] + 1, counts[1]]);
 });

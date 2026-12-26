@@ -147,18 +147,40 @@
     return added;
   }
 
-  // The original emotes are always the prefix of a patched message's emotes.
-  function sameMatches(added, previous, offset) {
-    if (!Array.isArray(previous))
-      return !added.length;
-    if (previous.length !== offset + added.length)
-      return false;
-    for (var i = 0; i < added.length; i++) {
-      var old = previous[offset + i], match = added[i];
-      if (old.id !== match.id || old.start !== match.start || old.end !== match.end)
+  function sameEmote(a, b) {
+    return a === b || (a && b && a.id === b.id && a.start === b.start && a.end === b.end);
+  }
+
+  // The row gets a shallow copy. Even with the same matches, Twitch may have edited the message in place.
+  function sameMessageFields(message, previous) {
+    var keys = Object.keys(message), count = 1; // The copy always has emotes.
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      if (key === 'emotes')
+        continue;
+      if (!Object.prototype.hasOwnProperty.call(previous, key) || previous[key] !== message[key])
         return false;
+      count++;
     }
-    return true;
+    return count === Object.keys(previous).length;
+  }
+
+  function canReuseMessage(message, original, added, cached) {
+    var previous = cached.message;
+    if (previous === message)
+      return !added.length;
+    if (!added.length)
+      return false;
+    var offset = original ? original.length : 0;
+    if (offset !== (cached.native ? cached.native.length : 0) || previous.emotes.length !== offset + added.length)
+      return false;
+    for (var i = 0; i < offset; i++)
+      if (original[i] !== previous.emotes[i] || !sameEmote(original[i], cached.native[i]))
+        return false;
+    for (var i = 0; i < added.length; i++)
+      if (!sameEmote(added[i], previous.emotes[offset + i]))
+        return false;
+    return sameMessageFields(message, previous);
   }
 
   // Check once per message per table update, reusing the row's message if the same emotes still match.
@@ -171,16 +193,19 @@
         return cached.message;
       var original = Array.isArray(message.emotes) ? message.emotes : null;
       var added = matchingEmotes(message.body, original, table.ids);
-      if (cached && sameMatches(added, cached.message.emotes, original ? original.length : 0)) {
+      if (cached && canReuseMessage(message, original, added, cached)) {
         cached.version = table.version;
         return cached.message;
       }
-      var result = message;
+      var result = message, native = null;
       if (added.length) {
         result = Object.assign(Object.create(Object.getPrototypeOf(message)), message);
         result.emotes = original ? original.concat(added) : added;
+        // concat retains native emote references, so remember their values too.
+        if (original && original.length)
+          native = original.map(function (e) { return e && {id: e.id, start: e.start, end: e.end}; });
       }
-      table.messages.set(message, {version: table.version, message: result});
+      table.messages.set(message, {version: table.version, message: result, native: native});
       return result;
     } catch (e) {
       if (!loggedError)
