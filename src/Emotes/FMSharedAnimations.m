@@ -144,13 +144,31 @@ static BOOL isAnimating(CALayer *layer) {
     return *((const uint8_t *)(__bridge void *)layer + ivar_getOffset(animatingIvar)) == 1;
 }
 
-// NO in a closed chat, or while VOD chat is covered: updating those layers would only cost the video time
-static BOOL isOnScreen(CALayer *layer) {
-    for(; layer; layer = layer.superlayer) {
+// Remember one ancestor path for this refresh only. Every ancestor we visit
+// on that path has the same result. Other rows can join it at any matching
+// depth, but must still check their own layers first.
+enum { FMAncestorLimit = 8 };
+typedef struct {
+    CALayer *ancestors[FMAncestorLimit];
+    BOOL visible;
+} FMVisibility;
+
+static BOOL isOnScreen(CALayer *layer, FMVisibility *path) {
+    BOOL record = path && !path->ancestors[0];
+    for(NSUInteger depth = 0; layer; depth++, layer = layer.superlayer) {
+        if(path && depth && depth <= FMAncestorLimit) {
+            if(layer == path->ancestors[depth - 1])
+                return path->visible;
+            if(record)
+                path->ancestors[depth - 1] = layer;
+        }
         if(layer.hidden || layer.opacity <= 0)
             return NO;
-        if([layer.delegate isKindOfClass:UIWindow.class])
+        if([layer.delegate isKindOfClass:UIWindow.class]) {
+            if(record && depth)
+                path->visible = YES;
             return YES;
+        }
     }
     return NO;
 }
@@ -166,20 +184,24 @@ static BOOL isOnScreen(CALayer *layer) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     NSHashTable<FMChatBinding *> *bindings = scheduledBindings[phase];
-    for(FMChatBinding *binding in bindings.allObjects) {
+    NSArray<FMChatBinding *> *snapshot = bindings.allObjects;
+    FMVisibility path = {};
+    FMVisibility *cache = snapshot.count > 1 ? &path : NULL;
+    for(FMChatBinding *binding in snapshot) {
         if(!binding.scheduled)
             continue;
         CALayer *layer = binding.layer;
         CADisplayLink *nativeLink = binding.link;
+        FLAnimatedImage *image = binding.image;
         if(!layer || !nativeLink || object_getIvar(layer, linkIvar) != nativeLink
-           || !binding.image || object_getIvar(layer, imageIvar) != binding.image) {
+           || !image || object_getIvar(layer, imageIvar) != image) {
             [bindings removeObject:binding];
             binding.scheduled = NO;
             if(layer && nativeLink && object_getIvar(layer, linkIvar) == nativeLink && isAnimating(layer))
                 nativeLink.paused = NO;
             continue;
         }
-        if(isAnimating(layer) && isOnScreen(layer))
+        if(isAnimating(layer) && isOnScreen(layer, cache))
             drawFrame(layer, binding.playback, link.timestamp, YES);
     }
     [CATransaction commit];
