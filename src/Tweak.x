@@ -44,7 +44,7 @@ static NSMutableDictionary<NSString *, dispatch_group_t> *videoLookups; // by vi
 // only gets the ID, so our patch to it (FMReactNativePatch.js) reads the emote's width from there
 static NSString *freemoteEmoteID(FMEmote *emote) {
     // FFZ sizes only reach the emote in the ID registry, which another channel's copy may have replaced
-    double aspectRatio = emoteManager.emoteRegistry[emote.emoteID].aspectRatio;
+    double aspectRatio = [emoteManager emoteForID:emote.emoteID].aspectRatio;
     long width = MAX(1, lround(aspectRatio * 100));
     if(aspectRatio <= 0 || width == 100)
         return [FMEmoteIDPrefix stringByAppendingString:emote.emoteID];
@@ -473,7 +473,7 @@ static FMEmote *emoteCardEmoteFor(NSDictionary *operation) {
     NSString *emoteID = emoteIDFromFreemoteID(freemoteID);
     if(!emoteID)
         return nil;
-    FMEmote *emote = emoteManager.emoteRegistry[emoteID];
+    FMEmote *emote = [emoteManager emoteForID:emoteID];
     if(!emote)
         FMLogFirst(10, "Emote card for unknown emote %@", freemoteID);
     return emote;
@@ -2347,7 +2347,7 @@ static Class MessageStringLayoutManager;
 
 static FMEmote *emoteForToken(TWMessageEmoteToken *token) {
     NSString *emoteID = emoteIDFromFreemoteID([token respondsToSelector:@selector(emoteId)] ? token.emoteId : nil);
-    return emoteID ? emoteManager.emoteRegistry[emoteID] : nil;
+    return emoteID ? [emoteManager emoteForID:emoteID] : nil;
 }
 
 static NSDictionary<NSNumber *, TWMessageEmoteToken *> *emoteTokens(TWMessageString *messageString) {
