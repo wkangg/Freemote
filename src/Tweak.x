@@ -95,11 +95,12 @@ static NSArray *substituteEmoteNamesWithEmoteTokens(NSArray *tokens, NSDictionar
         i = NSMaxRange(run) - 1;
 
         // flags is non-null in Kotlin and holds per-token AutoMod levels, so text keeps the flags of the token it
-        // came from, split at token ends.
+        // came from, split at token ends. Text pieces arrive in order, so resume at the first unfinished token.
+        __block NSUInteger n = 0;
         BOOL afterEmote = [newTokens.lastObject isKindOfClass:EmoteToken];
         BOOL foundEmote = FMSplitTextAtEmotes(text, nameRegistry, afterEmote, ^(NSString *piece, NSUInteger start) {
             NSUInteger end = start + piece.length;
-            for(NSUInteger n = 0; n < ends.count && start < end; n++) {
+            for(; n < ends.count && start < end; n++) {
                 NSUInteger tokenEnd = ends[n].unsignedIntegerValue;
                 if(tokenEnd <= start)
                     continue;
@@ -107,6 +108,8 @@ static NSArray *substituteEmoteNamesWithEmoteTokens(NSArray *tokens, NSDictionar
                 id flags = ((KMPMCMessageTokenTextToken *)tokens[run.location + n]).flags;
                 [newTokens addObject:[[TextToken alloc] initWithText:[text substringWithRange:NSMakeRange(start, pieceEnd - start)] flags:flags]];
                 start = pieceEnd;
+                if(start < tokenEnd)
+                    break;
             }
         }, ^(NSString *name, NSUInteger location, FMEmote *emote) {
             [newTokens addObject:[[EmoteToken alloc] initWithText:name id:freemoteEmoteID(emote)]];
