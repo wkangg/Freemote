@@ -282,38 +282,6 @@ static void loadVideoEmotes(NSString *videoID, dispatch_block_t completion) {
         load();
 }
 
-// Blocks until load calls its completion, or FMHistoryEmoteTimeout. what: e.g. "VOD chat for video 123", for the log.
-static void waitForLoad(NSString *what, void (^load)(dispatch_block_t completion)) {
-    FMLog("%@ is waiting for its emotes", what);
-    dispatch_semaphore_t loaded = dispatch_semaphore_create(0);
-    load(^{
-        dispatch_semaphore_signal(loaded);
-    });
-    if(dispatch_semaphore_wait(loaded, dispatch_time(DISPATCH_TIME_NOW, FMHistoryEmoteTimeout * NSEC_PER_SEC)))
-        FMLog("%@ timed out loading its emotes", what);
-}
-
-// Whatever's in by the timeout: the providers that answered, or globals at least
-static NSDictionary<NSString *, FMEmote *> *waitForChannelEmotes(NSString *channelID) {
-    if(![emoteManager hasEmotesForChannel:channelID]) {
-        waitForLoad([NSString stringWithFormat:@"Chat history for channel %@", channelID], ^(dispatch_block_t completion) {
-            loadChannelEmotes(channelID, completion);
-        });
-    }
-    return [emoteManager emoteNameRegistryForChannel:channelID];
-}
-
-static NSDictionary<NSString *, FMEmote *> *waitForVideoEmotes(NSString *videoID) {
-    NSString *channelID = [channelIDsByVideoID objectForKey:videoID];
-    if(!channelID || ![emoteManager hasEmotesForChannel:channelID]) {
-        waitForLoad([NSString stringWithFormat:@"VOD chat for video %@", videoID], ^(dispatch_block_t completion) {
-            loadVideoEmotes(videoID, completion);
-        });
-        channelID = [channelIDsByVideoID objectForKey:videoID];
-    }
-    return [emoteManager emoteNameRegistryForChannel:channelID];
-}
-
 #pragma mark - Chat history
 
 // Chat history (ChatHistory, and TheaterPortalPreload up to 31.x) and VOD chat (VideoCommentsBy*) come from GQL instead of
@@ -408,11 +376,10 @@ static NSArray *addEmotesToFragments(NSArray *fragments, NSDictionary<NSString *
 
 // Finds every channel { id recentChatMessages { content { contentFragments|messageFragments|fragments } } } in a
 // response (native ChatHistory and TheaterPortalPreload, React Native ChatHistory)
-// waitForEmotes: NO for React Native, whose chat rows add emotes that load later
-static void addEmotesToChatHistory(id json, BOOL waitForEmotes) {
+static void addEmotesToChatHistory(id json) {
     if([json isKindOfClass:[NSArray class]]) {
         for(id item in json)
-            addEmotesToChatHistory(item, waitForEmotes);
+            addEmotesToChatHistory(item);
         return;
     }
     if(![json isKindOfClass:[NSMutableDictionary class]])
@@ -420,8 +387,8 @@ static void addEmotesToChatHistory(id json, BOOL waitForEmotes) {
 
     NSArray *messages = json[@"recentChatMessages"];
     if([messages isKindOfClass:[NSArray class]] && FMIsChannelID(json[@"id"])) {
-        // Otherwise whatever's in so far (globals at least, once they're in)
-        NSDictionary<NSString *, FMEmote *> *nameRegistry = waitForEmotes ? waitForChannelEmotes(json[@"id"]) : [emoteManager emoteNameRegistryForChannel:json[@"id"]];
+        // Whatever's in so far: the providers that answered, or globals at least, once they're in
+        NSDictionary<NSString *, FMEmote *> *nameRegistry = [emoteManager emoteNameRegistryForChannel:json[@"id"]];
         BOOL loaded = [emoteManager hasEmotesForChannel:json[@"id"]];
         NSUInteger emoteCount = 0, withoutFragments = 0;
         for(NSDictionary *message in messages) {
@@ -448,7 +415,24 @@ static void addEmotesToChatHistory(id json, BOOL waitForEmotes) {
     }
 
     for(id value in [json allValues])
-        addEmotesToChatHistory(value, waitForEmotes);
+        addEmotesToChatHistory(value);
+}
+
+// Adds the channels in a response whose chat history addEmotesToChatHistory adds emotes to
+static void findChatHistoryChannels(id json, NSMutableSet<NSString *> *channelIDs) {
+    if([json isKindOfClass:[NSArray class]]) {
+        for(id item in json)
+            findChatHistoryChannels(item, channelIDs);
+        return;
+    }
+    if(![json isKindOfClass:[NSDictionary class]])
+        return;
+    if([json[@"recentChatMessages"] isKindOfClass:[NSArray class]] && FMIsChannelID(json[@"id"])) {
+        [channelIDs addObject:json[@"id"]];
+        return;
+    }
+    for(id value in [json allValues])
+        findChatHistoryChannels(value, channelIDs);
 }
 
 static NSUInteger codePointCount(NSString *text) {
@@ -1209,7 +1193,7 @@ static void addLateRecentMessages(FMRecentMessages *recent, NSArray *twitchMessa
         return;
     }
     NSMutableDictionary *channel = [@{@"__typename": @"Channel", @"id": channelID, @"recentChatMessages": older} mutableCopy];
-    addEmotesToChatHistory(channel, NO);
+    addEmotesToChatHistory(channel);
     if(sendLateHistory(recent.channelLogin, @{@"channel": channel}))
         FMLog("Recent messages for %@ came in late: sent %lu older than its chat history to add above it", recent.channelLogin, (unsigned long)older.count);
 }
@@ -1261,7 +1245,7 @@ static void addRecentMessages(id json, NSURLRequest *request, FMRecentMessages *
 
 #pragma mark - Held back responses
 
-static NSData *responseDataWithEmotes(NSData *data, NSURLRequest *request, BOOL waitForEmotes, FMRecentMessages *recentMessages) {
+static NSData *responseDataWithEmotes(NSData *data, NSURLRequest *request, FMRecentMessages *recentMessages) {
     NSError *error;
     id json = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:&error];
     if(!json) {
@@ -1269,19 +1253,19 @@ static NSData *responseDataWithEmotes(NSData *data, NSURLRequest *request, BOOL 
         return data;
     }
     addRecentMessages(json, request, recentMessages);
-    addEmotesToChatHistory(json, waitForEmotes);
+    addEmotesToChatHistory(json);
     addEmoteCards(json, request);
     addEmotePickerSets(json, request);
 
     NSString *videoID = chatHistoryVideoID(request);
     if(videoID) {
-        NSDate *start = [NSDate date];
-        NSDictionary<NSString *, FMEmote *> *nameRegistry = waitForVideoEmotes(videoID);
+        NSString *channelID = [channelIDsByVideoID objectForKey:videoID];
+        NSDictionary<NSString *, FMEmote *> *nameRegistry = [emoteManager emoteNameRegistryForChannel:channelID];
         NSUInteger emoteCount = 0, commentCount = 0;
         addEmotesToVideoComments(json, nameRegistry, &emoteCount, &commentCount);
         // No comments means the response shape changed
-        FMLog("VOD chat for video %@ (channel %@): added %lu emotes to %lu comments (%lu emote names, waited %.1fs)",
-              videoID, [channelIDsByVideoID objectForKey:videoID], (unsigned long)emoteCount, (unsigned long)commentCount, (unsigned long)nameRegistry.count, -start.timeIntervalSinceNow);
+        FMLog("VOD chat for video %@ (channel %@): added %lu emotes to %lu comments (%lu emote names)",
+              videoID, channelID, (unsigned long)emoteCount, (unsigned long)commentCount, (unsigned long)nameRegistry.count);
     }
 
     NSData *newData = [NSJSONSerialization dataWithJSONObject:json options:0 error:&error];
@@ -1314,8 +1298,7 @@ static BOOL holdResponseData(NSURLSessionDataTask *task, NSData *data) {
 }
 
 // The rewritten response to hand over before the task completes, or nil if it wasn't held back.
-// waitForEmotes: whether live chat history waits for the channel's emotes (see FMHistoryEmoteTimeout).
-static NSData *finishHeldResponse(NSURLSessionTask *task, NSError *error, BOOL waitForEmotes) {
+static NSData *finishHeldResponse(NSURLSessionTask *task, NSError *error) {
     NSMutableData *buffer = heldResponseBuffer(task);
     if(!buffer || ![task isKindOfClass:[NSURLSessionDataTask class]])
         return nil;
@@ -1324,7 +1307,55 @@ static NSData *finishHeldResponse(NSURLSessionTask *task, NSError *error, BOOL w
         FMLog("Held back request failed, left as is: %@", error.localizedDescription);
     // Only set on React Native's ChatHistory tasks
     id recentMessages = objc_getAssociatedObject(task, &recentMessagesKey);
-    return error ? buffer : responseDataWithEmotes(buffer, task.originalRequest, waitForEmotes, [recentMessages isKindOfClass:[FMRecentMessages class]] ? recentMessages : nil);
+    return error ? buffer : responseDataWithEmotes(buffer, task.originalRequest, [recentMessages isKindOfClass:[FMRecentMessages class]] ? recentMessages : nil);
+}
+
+// Something a held back response waits for: starts it, and calls the completion once it's in
+typedef void (^FMHeldResponseLoad)(dispatch_block_t completion);
+
+// Runs finish on the session's delegate queue once every load is in, or at the timeout with whatever is. Not by
+// blocking: the session's other responses share that queue.
+static void finishAfterLoads(NSArray<FMHeldResponseLoad> *loads, double timeout, NSOperationQueue *queue, dispatch_block_t finish) {
+    NSDate *start = [NSDate date];
+    // Whichever comes first
+    __block BOOL finished = NO;
+    NSObject *finishLock = [[NSObject alloc] init];
+    void (^finishOnce)(BOOL) = ^(BOOL timedOut) {
+        @synchronized(finishLock) {
+            if(finished)
+                return;
+            finished = YES;
+        }
+        FMLog("Held back response waited %.1fs%s", -start.timeIntervalSinceNow, timedOut ? " (timed out)" : "");
+        [queue addOperationWithBlock:finish];
+    };
+    dispatch_group_t waits = dispatch_group_create();
+    for(FMHeldResponseLoad load in loads) {
+        dispatch_group_enter(waits);
+        load(^{
+            dispatch_group_leave(waits);
+        });
+    }
+    dispatch_queue_t finishQueue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    dispatch_group_notify(waits, finishQueue, ^{
+        finishOnce(NO);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)), finishQueue, ^{
+        finishOnce(YES);
+    });
+}
+
+// The load for a VOD chat response's emotes, or nil if it isn't one (or has no JSON to add them to) or they're in
+static FMHeldResponseLoad videoEmotesLoad(NSURLSessionTask *task) {
+    NSString *videoID = chatHistoryVideoID(task.originalRequest);
+    NSString *channelID = videoID ? [channelIDsByVideoID objectForKey:videoID] : nil;
+    if(!videoID || (channelID && [emoteManager hasEmotesForChannel:channelID])
+       || ![NSJSONSerialization JSONObjectWithData:heldResponseBuffer(task) options:0 error:nil])
+        return nil;
+    FMLog("VOD chat for video %@ is waiting for its emotes", videoID);
+    return ^(dispatch_block_t completion) {
+        loadVideoEmotes(videoID, completion);
+    };
 }
 
 // Apollo (native screens) and React Native's fetch (the React Native stream screen) both collect a task's data and
@@ -1338,11 +1369,39 @@ static NSData *finishHeldResponse(NSURLSessionTask *task, NSError *error, BOOL w
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     FMChannelPointsNoteRequest(task.originalRequest, session, YES);
-    // Nothing adds emotes to native chat history later, so it waits for them
-    NSData *data = finishHeldResponse(task, error, YES);
-    if(data.length)
-        [self URLSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
-    %orig;
+
+    // Logos' self isn't retained by blocks
+    id<NSURLSessionDataDelegate> client = (id)self;
+    dispatch_block_t finish = ^{
+        NSData *data = finishHeldResponse(task, error);
+        if(data.length)
+            [client URLSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
+        %orig(session, task, error);
+    };
+
+    // Nothing adds emotes to native chat history or VOD chat later, so they wait for them
+    NSMutableArray<FMHeldResponseLoad> *loads = [[NSMutableArray alloc] init];
+    NSData *response = !error && session.delegateQueue ? heldResponseBuffer(task) : nil;
+    if(response) {
+        // From the response, as not every chat history request has the channel's ID
+        NSMutableSet<NSString *> *channelIDs = [[NSMutableSet alloc] init];
+        findChatHistoryChannels([NSJSONSerialization JSONObjectWithData:response options:0 error:nil], channelIDs);
+        for(NSString *channelID in channelIDs) {
+            if([emoteManager hasEmotesForChannel:channelID])
+                continue;
+            FMLog("Chat history for channel %@ is waiting for its emotes", channelID);
+            [loads addObject:^(dispatch_block_t completion) {
+                loadChannelEmotes(channelID, completion);
+            }];
+        }
+        FMHeldResponseLoad videoEmotes = videoEmotesLoad(task);
+        if(videoEmotes)
+            [loads addObject:videoEmotes];
+    }
+    if(loads.count)
+        finishAfterLoads(loads, FMHistoryEmoteTimeout, session.delegateQueue, finish);
+    else
+        finish();
 }
 
 %end
@@ -1377,11 +1436,19 @@ static NSData *finishHeldResponse(NSURLSessionTask *task, NSError *error, BOOL w
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     FMChannelPointsNoteRequest(task.originalRequest, session, NO);
 
+    // Logos' self isn't retained by blocks; React Native can free its handler (reload) during the wait
+    RCTHTTPRequestHandler *handler = self;
+    dispatch_block_t finish = ^{
+        NSData *data = finishHeldResponse(task, error);
+        if(data.length)
+            [handler URLSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
+        %orig(session, task, error);
+    };
+
     // The emote picker only reads its sets when chat opens, so ChatEmoteSets waits for the channel's emotes, and chat
-    // history waits for the channel's recent messages. Not by blocking: every React Native request shares this delegate
-    // queue. The task is finished later on the same queue instead. Twitch's Apollo batches queries sent together
-    // (badges, locked emotes, sometimes chat history) into one request, which all wait with it, so a batch only waits
-    // briefly for emotes.
+    // history waits for the channel's recent messages, but not for emotes: the chat rows add ones that load later.
+    // Twitch's Apollo batches queries sent together (badges, locked emotes, sometimes chat history) into one request,
+    // which all wait with it, so a batch only waits briefly for emotes.
     BOOL held = !error && heldResponseBuffer(task) && session.delegateQueue;
     NSString *emoteSetsChannel = held ? emoteSetsChannelID(task.originalRequest) : nil;
     if(emoteSetsChannel && [emoteManager hasEmotesForChannel:emoteSetsChannel])
@@ -1389,57 +1456,37 @@ static NSData *finishHeldResponse(NSURLSessionTask *task, NSError *error, BOOL w
     FMRecentMessages *recentMessages = held ? recentMessagesForTask(task, task.originalRequest) : nil;
     if(recentMessages.done)
         recentMessages = nil;
+    FMHeldResponseLoad videoEmotes = held ? videoEmotesLoad(task) : nil;
+    NSMutableArray<FMHeldResponseLoad> *loads = [[NSMutableArray alloc] init];
+    double timeout = 0;
     if(emoteSetsChannel || recentMessages) {
         BOOL batched = gqlOperations(task.originalRequest).count > 1;
-        double timeout = !recentMessages ? 0 : batched ? FMBatchedEmoteSetsTimeout : FMRecentMessagesTimeout;
+        timeout = !recentMessages ? 0 : batched ? FMBatchedEmoteSetsTimeout : FMRecentMessagesTimeout;
         if(emoteSetsChannel) {
             timeout = MAX(timeout, batched ? FMBatchedEmoteSetsTimeout : FMHistoryEmoteTimeout);
             FMLog("Emote picker for channel %@ is waiting for its emotes (%.1fs max%s)", emoteSetsChannel, timeout, batched ? ", batched with other queries" : "");
         }
         if(recentMessages)
             FMLog("Chat history for %@ is waiting for its recent messages (%.1fs max)", recentMessages.channelLogin, timeout);
-        NSOperationQueue *queue = session.delegateQueue;
-        // Logos' self isn't retained by blocks; React Native can free its handler (reload) during the wait
-        RCTHTTPRequestHandler *handler = self;
-        // Whichever comes first: everything it waits for or the timeout
-        __block BOOL finished = NO;
-        NSObject *finishLock = [[NSObject alloc] init];
-        dispatch_block_t finish = ^{
-            @synchronized(finishLock) {
-                if(finished)
-                    return;
-                finished = YES;
-            }
-            [queue addOperationWithBlock:^{
-                NSData *data = finishHeldResponse(task, nil, NO);
-                if(data.length)
-                    [handler URLSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
-                %orig(session, task, error);
-            }];
-        };
-        dispatch_group_t waits = dispatch_group_create();
         if(emoteSetsChannel) {
-            dispatch_group_enter(waits);
-            loadChannelEmotes(emoteSetsChannel, ^{
-                dispatch_group_leave(waits);
-            });
+            [loads addObject:^(dispatch_block_t completion) {
+                loadChannelEmotes(emoteSetsChannel, completion);
+            }];
         }
         if(recentMessages) {
-            dispatch_group_enter(waits);
-            [recentMessages whenDone:^{
-                dispatch_group_leave(waits);
+            [loads addObject:^(dispatch_block_t completion) {
+                [recentMessages whenDone:completion];
             }];
         }
-        dispatch_group_notify(waits, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), finish);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), finish);
-        return;
     }
-
-    // The React Native chat rows add emotes that load later
-    NSData *data = finishHeldResponse(task, error, NO);
-    if(data.length)
-        [self URLSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
-    %orig;
+    if(videoEmotes) {
+        timeout = MAX(timeout, FMHistoryEmoteTimeout);
+        [loads addObject:videoEmotes];
+    }
+    if(loads.count)
+        finishAfterLoads(loads, timeout, session.delegateQueue, finish);
+    else
+        finish();
 }
 
 %end
