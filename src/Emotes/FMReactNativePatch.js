@@ -110,10 +110,17 @@
       || c === 0x2800 || c === 0x3000 || c === 0x3164 || (c >= 0xFE00 && c <= 0xFE0F) || c === 0xFEFF || (c >= 0xE0000 && c <= 0xE007F);
   }
 
+  function wordAt(chars, start, end) {
+    var word = chars.slice(start, end);
+    return typeof word === 'string' ? word : word.join('');
+  }
+
   // A message's emotes are {id, start, end} in code points of its body, end included, like the IRC emotes tag.
   // Returns ours in words they don't cover yet.
   function matchingEmotes(body, emotes, table) {
-    var chars = Array.from(body), taken = [], added = [];
+    // String offsets already count code points unless the body contains a surrogate pair.
+    var chars = /[\uD800-\uDBFF]/.test(body) ? Array.from(body) : body;
+    var taken = [], added = [];
     if (emotes) {
       emotes.forEach(function (emote) {
         if (emote && typeof emote.start === 'number' && typeof emote.end === 'number')
@@ -121,13 +128,12 @@
             taken[i] = true;
       });
     }
-    var wordStart = 0;
-    for (var i = 0; i <= chars.length; i++) {
-      if (i < chars.length && chars[i] !== ' ')
-        continue;
-      var start = wordStart, end = i;
-      wordStart = i + 1;
-      var id = table.get(chars.slice(start, end).join(''));
+    for (var wordStart = 0; wordStart <= chars.length;) {
+      var start = wordStart, end = chars.indexOf(' ', start);
+      if (end === -1)
+        end = chars.length;
+      wordStart = end + 1;
+      var id = table.get(wordAt(chars, start, end));
       if (id === undefined) {
         var trimmed = false;
         for (; start < end && isInvisible(chars[start].codePointAt(0)); start++)
@@ -135,7 +141,7 @@
         for (; end > start && isInvisible(chars[end - 1].codePointAt(0)); end--)
           trimmed = true;
         if (trimmed && start < end)
-          id = table.get(chars.slice(start, end).join(''));
+          id = table.get(wordAt(chars, start, end));
       }
       if (id === undefined)
         continue;
