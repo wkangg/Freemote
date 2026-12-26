@@ -6,62 +6,103 @@
 // finding a video's channel first.
 #define FMSavedResponseDelay 2
 
+// How long an emote request can go without receiving anything before it fails
+#define FMRequestTimeout 10
+
+// Each request handles its response on its own serial queue, so its handler is never called twice at once and parsing
+// a big response doesn't hold up another one
+static dispatch_queue_t requestQueue(void) {
+    return dispatch_queue_create("com.gilesgc.freemote.request", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+}
+
+// Whether a response is what its endpoint sends. Anything else is a failure, so it's tried again and doesn't replace the
+// saved copy.
+typedef BOOL (*FMResponseCheck)(id json);
+
+static BOOL isList(id json) {
+    return [json isKindOfClass:[NSArray class]];
+}
+
+static BOOL isBTTVUser(id json) {
+    return isList(FMValueAtPath(json, @[@"channelEmotes"])) && isList(FMValueAtPath(json, @[@"sharedEmotes"]));
+}
+
+static BOOL isSevenTVEmoteSet(id json) {
+    return isList(FMValueAtPath(json, @[@"emotes"]));
+}
+
+// The emote set, or its emotes, can be missing or null, but an error has no ID
+static BOOL isSevenTVUser(id json) {
+    if(FMIsNull(FMValueAtPath(json, @[@"id"])))
+        return NO;
+    id emoteSet = json[@"emote_set"];
+    return FMIsNull(emoteSet) || ([emoteSet isKindOfClass:[NSDictionary class]] && (FMIsNull(emoteSet[@"emotes"]) || isSevenTVEmoteSet(emoteSet)));
+}
+
+static BOOL isFFZSets(id json) {
+    return [FMValueAtPath(json, @[@"sets"]) isKindOfClass:[NSDictionary class]];
+}
+
 @implementation FMHTTPClient
 
 - (void)bttvEmoteInformationForChannelID:(NSString *)channelID handler:(FMJSONHandler)handler {
-    [self getJSON:[NSURL URLWithString:[@"https://api.betterttv.net/3/cached/users/twitch/" stringByAppendingString:channelID]] handler:handler];
+    [self getJSON:[@"https://api.betterttv.net/3/cached/users/twitch/" stringByAppendingString:channelID] check:isBTTVUser forChannel:YES handler:handler];
 }
 
 - (void)ffzEmoteInformationForChannelID:(NSString *)channelID handler:(FMJSONHandler)handler {
-    [self getJSON:[NSURL URLWithString:[@"https://api.betterttv.net/3/cached/frankerfacez/users/twitch/" stringByAppendingString:channelID]] handler:handler];
+    [self getJSON:[@"https://api.betterttv.net/3/cached/frankerfacez/users/twitch/" stringByAppendingString:channelID] check:isList forChannel:YES handler:handler];
 }
 
 - (void)sevenTVEmoteInformationForChannelID:(NSString *)channelID handler:(FMJSONHandler)handler {
-    [self getJSON:[NSURL URLWithString:[@"https://7tv.io/v3/users/twitch/" stringByAppendingString:channelID]] handler:handler];
+    [self getJSON:[@"https://7tv.io/v3/users/twitch/" stringByAppendingString:channelID] check:isSevenTVUser forChannel:YES handler:handler];
 }
 
 - (void)bttvGlobalEmotesWithHandler:(FMJSONHandler)handler {
-    [self getJSON:[NSURL URLWithString:@"https://api.betterttv.net/3/cached/emotes/global"] handler:handler];
+    [self getJSON:@"https://api.betterttv.net/3/cached/emotes/global" check:isList forChannel:NO handler:handler];
 }
 
 - (void)ffzGlobalEmotesWithHandler:(FMJSONHandler)handler {
-    [self getJSON:[NSURL URLWithString:@"https://api.betterttv.net/3/cached/frankerfacez/emotes/global"] handler:handler];
+    [self getJSON:@"https://api.betterttv.net/3/cached/frankerfacez/emotes/global" check:isList forChannel:NO handler:handler];
 }
 
 - (void)sevenTVGlobalEmotesWithHandler:(FMJSONHandler)handler {
-    [self getJSON:[NSURL URLWithString:@"https://7tv.io/v3/emote-sets/global"] handler:handler];
+    [self getJSON:@"https://7tv.io/v3/emote-sets/global" check:isSevenTVEmoteSet forChannel:NO handler:handler];
 }
 
-- (id)ffzRoomForChannelID:(NSString *)channelID {
-    return [self fetchJSON:[NSURL URLWithString:[@"https://api.frankerfacez.com/v1/room/id/" stringByAppendingString:channelID]] save:NO];
+- (void)ffzRoomForChannelID:(NSString *)channelID handler:(FMJSONHandler)handler {
+    NSURL *url = [NSURL URLWithString:[@"https://api.frankerfacez.com/v1/room/id/" stringByAppendingString:channelID]];
+    [self fetchJSON:url check:isFFZSets forChannel:YES saveTo:nil queue:requestQueue() handler:handler];
 }
 
-- (id)ffzGlobalSets {
-    return [self fetchJSON:[NSURL URLWithString:@"https://api.frankerfacez.com/v1/set/global"] save:NO];
+- (void)ffzGlobalSetsWithHandler:(FMJSONHandler)handler {
+    NSURL *url = [NSURL URLWithString:@"https://api.frankerfacez.com/v1/set/global"];
+    [self fetchJSON:url check:isFFZSets forChannel:NO saveTo:nil queue:requestQueue() handler:handler];
 }
 
-- (NSString *)ownerIDForVideoID:(NSString *)videoID {
+- (void)ownerIDForVideoID:(NSString *)videoID completion:(void (^)(NSString *channelID))completion {
     NSDate *start = [NSDate date];
-    NSString *ownerID = [self gqlString:@"query($id: ID!) { video(id: $id) { owner { id } } }" variables:@{@"id": videoID} path:@[@"video", @"owner", @"id"]];
-    if(!ownerID)
-        FMLog("Couldn't find the owner of video %@ after %.1fs", videoID, -start.timeIntervalSinceNow);
-    else
-        FMLog("Video %@ is from channel %@ (%.1fs)", videoID, ownerID, -start.timeIntervalSinceNow);
-    return ownerID;
+    [self gqlString:@"query($id: ID!) { video(id: $id) { owner { id } } }" variables:@{@"id": videoID} path:@[@"video", @"owner", @"id"] completion:^(NSString *ownerID) {
+        if(!ownerID)
+            FMLog("Couldn't find the owner of video %@ after %.1fs", videoID, -start.timeIntervalSinceNow);
+        else
+            FMLog("Video %@ is from channel %@ (%.1fs)", videoID, ownerID, -start.timeIntervalSinceNow);
+        completion(ownerID);
+    }];
 }
 
-- (NSString *)channelIDForLogin:(NSString *)login {
+- (void)channelIDForLogin:(NSString *)login completion:(void (^)(NSString *channelID))completion {
     NSDate *start = [NSDate date];
-    NSString *channelID = [self gqlString:@"query($login: String!) { user(login: $login) { id } }" variables:@{@"login": login} path:@[@"user", @"id"]];
-    if(!channelID)
-        FMLog("Couldn't find the channel ID of %@ after %.1fs", login, -start.timeIntervalSinceNow);
-    else
-        FMLog("Chat %@ is channel %@ (%.1fs)", login, channelID, -start.timeIntervalSinceNow);
-    return channelID;
+    [self gqlString:@"query($login: String!) { user(login: $login) { id } }" variables:@{@"login": login} path:@[@"user", @"id"] completion:^(NSString *channelID) {
+        if(!channelID)
+            FMLog("Couldn't find the channel ID of %@ after %.1fs", login, -start.timeIntervalSinceNow);
+        else
+            FMLog("Chat %@ is channel %@ (%.1fs)", login, channelID, -start.timeIntervalSinceNow);
+        completion(channelID);
+    }];
 }
 
-// The string at `path` under the response's data, or nil
-- (NSString *)gqlString:(NSString *)query variables:(NSDictionary *)variables path:(NSArray<NSString *> *)path {
+// Calls completion with the string at `path` under the response's data, or nil
+- (void)gqlString:(NSString *)query variables:(NSDictionary *)variables path:(NSArray<NSString *> *)path completion:(void (^)(NSString *value))completion {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gql.twitch.tv/gql"]];
     request.HTTPMethod = @"POST";
     request.timeoutInterval = 5;
@@ -70,24 +111,16 @@
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"query": query, @"variables": variables} options:0 error:nil];
 
-    __block NSData *data;
-    __block NSError *error;
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *responseData, NSURLResponse *response, NSError *responseError) {
-        data = responseData;
-        error = responseError;
-        dispatch_semaphore_signal(done);
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        // Any level can be null
+        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        id value = FMValueAtPath(json, [@[@"data"] arrayByAddingObjectsFromArray:path]);
+        if(![value isKindOfClass:[NSString class]]) {
+            FMLog("GQL query failed (%lu bytes): %@", (unsigned long)data.length, error.localizedDescription);
+            value = nil;
+        }
+        completion(value);
     }] resume];
-    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-
-    // Any level can be null
-    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    id value = FMValueAtPath(json, [@[@"data"] arrayByAddingObjectsFromArray:path]);
-    if(![value isKindOfClass:[NSString class]]) {
-        FMLog("GQL query failed (%lu bytes): %@", (unsigned long)data.length, error.localizedDescription);
-        return nil;
-    }
-    return value;
 }
 
 // Where the last good response from a URL is kept. iOS can clear this folder when it needs the space.
@@ -97,75 +130,74 @@ static NSURL *savedResponseURL(NSURL *url) {
     return [[caches URLByAppendingPathComponent:@"Freemote" isDirectory:YES] URLByAppendingPathComponent:name];
 }
 
-// The response, or the last good one if it fails or takes longer than FMSavedResponseDelay: chat only waits a few seconds
-// for its emotes, and 7TV can take longer. The handler gets a late response too once it's in.
-- (void)getJSON:(NSURL *)url handler:(FMJSONHandler)handler {
-    __block id result;
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        result = [self fetchJSON:url save:YES];
-        dispatch_semaphore_signal(done);
-    });
-    BOOL late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, FMSavedResponseDelay * NSEC_PER_SEC)) != 0;
-    if(!late && result) {
-        handler(result);
-        return;
-    }
-
-    NSData *data = [NSData dataWithContentsOfURL:savedResponseURL(url)];
-    id saved = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if(saved) {
-        FMLog("Using the saved copy of %@ (%s)", url, late ? "slow response" : "request failed");
-        handler(saved);
-        if(late) {
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-                if(result)
-                    handler(result);
-            });
-        }
-        return;
-    }
-    if(late)
-        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-    handler(result);
+static id savedJSON(NSURL *file, FMResponseCheck check) {
+    NSData *data = [NSData dataWithContentsOfURL:file];
+    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return check(json) ? json : nil;
 }
 
-- (id)fetchJSON:(NSURL *)url save:(BOOL)save {
+// The response, or the last good one if it fails or takes longer than FMSavedResponseDelay: chat only waits a few seconds
+// for its emotes, and 7TV can take longer. The handler gets a late response too once it's in.
+- (void)getJSON:(NSString *)urlString check:(FMResponseCheck)check forChannel:(BOOL)forChannel handler:(FMJSONHandler)handler {
+    NSURL *url = [NSURL URLWithString:urlString], *file = savedResponseURL(url);
+    dispatch_queue_t queue = requestQueue();
+    __block BOOL finished = NO, usedSaved = NO; // only on queue
+    [self fetchJSON:url check:check forChannel:forChannel saveTo:file queue:queue handler:^(id json, FMRequestState state) {
+        finished = YES;
+        if(state == FMRequestFailed && !usedSaved) {
+            json = savedJSON(file, check);
+            if(json)
+                FMLog("Using the saved copy of %@ (request failed)", url);
+        }
+        handler(json, state);
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, FMSavedResponseDelay * NSEC_PER_SEC), queue, ^{
+        id saved = finished ? nil : savedJSON(file, check);
+        if(!saved)
+            return;
+        usedSaved = YES;
+        FMLog("Using the saved copy of %@ (slow response)", url);
+        handler(saved, FMRequestPending);
+    });
+}
+
+// Calls the handler once, on queue, with FMRequestSucceeded or FMRequestFailed. forChannel: a 404 means the channel has
+// no account there, which is an answer rather than a failure.
+- (void)fetchJSON:(NSURL *)url check:(FMResponseCheck)check forChannel:(BOOL)forChannel saveTo:(NSURL *)file queue:(dispatch_queue_t)queue handler:(FMJSONHandler)handler {
     NSDate *start = [NSDate date];
-    __block NSData *data;
-    __block NSInteger status = 0;
-    __block NSError *error;
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *responseData, NSURLResponse *response, NSError *responseError) {
-        data = responseData;
-        status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-        error = responseError;
-        dispatch_semaphore_signal(done);
+    NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:FMRequestTimeout];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSTimeInterval duration = -start.timeIntervalSinceNow;
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        dispatch_async(queue, ^{
+            if(!error && status == 404 && forChannel) {
+                FMLog("No account at %@ (%.1fs)", url, duration);
+                handler(nil, FMRequestSucceeded);
+                return;
+            }
+            // Providers send their errors as JSON too, which mustn't replace the saved emotes
+            if(error || status != 200) {
+                FMLog("Request failed after %.1fs: %@ (%@)", duration, url, error.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)status]);
+                handler(nil, FMRequestFailed);
+                return;
+            }
+
+            NSError *fileError;
+            id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&fileError] : nil;
+            if(!check(json)) {
+                FMLog("Invalid response from %@ (%lu bytes): %@", url, (unsigned long)data.length, fileError.localizedDescription ?: @"unexpected JSON");
+                handler(nil, FMRequestFailed);
+                return;
+            }
+            FMLog("Fetched %@ in %.1fs (%lu bytes)", url, duration, (unsigned long)data.length);
+            if(file) {
+                [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+                if(![data writeToURL:file options:NSDataWritingAtomic error:&fileError])
+                    FMLogFirst(3, "Couldn't save %@: %@", url, fileError.localizedDescription);
+            }
+            handler(json, FMRequestSucceeded);
+        });
     }] resume];
-    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-    NSTimeInterval duration = -start.timeIntervalSinceNow;
-
-    // Providers send their errors as JSON too, which mustn't replace the saved emotes
-    if(error || status != 200) {
-        FMLog("Request failed after %.1fs: %@ (%@)", duration, url, error.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)status]);
-        return nil;
-    }
-
-    NSError *parseError;
-    id result = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
-    if(!result) {
-        FMLog("Invalid JSON from %@ (%lu bytes): %@", url, (unsigned long)data.length, parseError.localizedDescription);
-        return nil;
-    }
-    FMLog("Fetched %@ in %.1fs (%lu bytes)", url, duration, (unsigned long)data.length);
-    if(!save)
-        return result;
-    NSURL *file = savedResponseURL(url);
-    [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    if(![data writeToURL:file options:NSDataWritingAtomic error:&parseError])
-        FMLogFirst(3, "Couldn't save %@: %@", url, parseError.localizedDescription);
-    return result;
 }
 
 @end

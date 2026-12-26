@@ -37,7 +37,7 @@
 
 static Class EmoteToken, TextToken, MessagesReceived;
 static FMEmoteManager *emoteManager;
-static dispatch_queue_t emoteQueue;
+static NSMutableDictionary<NSString *, dispatch_group_t> *videoLookups; // by video ID, while its channel is looked up
 
 // freemote_<emote ID>, then _<width per 100 of height> for an emote that isn't square: the React Native screen's chat
 // only gets the ID, so our patch to it (FMReactNativePatch.m) reads the emote's width from there
@@ -246,37 +246,40 @@ static NSURL *rewriteEmoteURL(NSURL *url) {
     return imageURL ?: url;
 }
 
-// Only on emoteQueue
-static void loadChannelEmotesNow(NSString *channelID) {
-    if([emoteManager hasEmotesForChannel:channelID])
-        return;
-    NSDate *start = [NSDate date];
-    [emoteManager loadEmotesForChannel:channelID];
-    FMLog("Loaded %lu emotes for channel %@ in %.1fs", (unsigned long)[emoteManager emoteNameRegistryForChannel:channelID].count, channelID, -start.timeIntervalSinceNow);
-}
-
 static void loadChannelEmotes(NSString *channelID, dispatch_block_t completion) {
-    dispatch_async(emoteQueue, ^{
-        loadChannelEmotesNow(channelID);
-        if(completion)
-            completion();
-    });
+    [emoteManager loadEmotesForChannel:channelID completion:completion];
 }
 
 // Looks up the video's channel, then loads its emotes
 static void loadVideoEmotes(NSString *videoID, dispatch_block_t completion) {
-    dispatch_async(emoteQueue, ^{
+    dispatch_block_t load = ^{
         NSString *channelID = [channelIDsByVideoID objectForKey:videoID];
-        if(!channelID) {
-            channelID = [emoteManager.httpClient ownerIDForVideoID:videoID];
-            if(FMIsChannelID(channelID))
-                [channelIDsByVideoID setObject:channelID forKey:videoID];
-        }
-        if(FMIsChannelID(channelID))
-            loadChannelEmotesNow(channelID);
-        if(completion)
+        if(channelID)
+            loadChannelEmotes(channelID, completion);
+        else if(completion)
             completion();
-    });
+    };
+    // The request and its response both ask, so the second one waits for the first one's lookup
+    dispatch_group_t lookup;
+    @synchronized(videoLookups) {
+        lookup = videoLookups[videoID];
+        if(!lookup && ![channelIDsByVideoID objectForKey:videoID]) {
+            lookup = videoLookups[videoID] = dispatch_group_create();
+            dispatch_group_enter(lookup);
+            [emoteManager.httpClient ownerIDForVideoID:videoID completion:^(NSString *channelID) {
+                @synchronized(videoLookups) {
+                    if(FMIsChannelID(channelID))
+                        [channelIDsByVideoID setObject:channelID forKey:videoID];
+                    dispatch_group_leave(videoLookups[videoID]);
+                    [videoLookups removeObjectForKey:videoID];
+                }
+            }];
+        }
+    }
+    if(lookup)
+        dispatch_group_notify(lookup, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), load);
+    else
+        load();
 }
 
 // Blocks until load calls its completion, or FMHistoryEmoteTimeout. what: e.g. "VOD chat for video 123", for the log.
@@ -2294,15 +2297,14 @@ static void joinedChannel(id channelID);
         // The ID is optional in Kotlin (join(String, String?)), and without it the channel repositories aren't asked
         // either, so look it up by name
         FMLog("Joining chat %@ without a channel ID", key);
-        dispatch_async(emoteQueue, ^{
-            NSString *lookedUpID = [emoteManager.httpClient channelIDForLogin:key];
+        [emoteManager.httpClient channelIDForLogin:key completion:^(NSString *lookedUpID) {
             if(!FMIsChannelID(lookedUpID))
                 return;
             @synchronized(channelIDsByName) {
                 channelIDsByName[key] = lookedUpID;
             }
             joinedChannel(lookedUpID);
-        });
+        }];
     }
     return %orig;
 }
@@ -2732,7 +2734,7 @@ static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tok
     FMLog("--- launch: Freemote %s, Twitch %@, %@", FREEMOTE_VERSION, NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], NSProcessInfo.processInfo.operatingSystemVersionString);
     emoteManager = [[FMEmoteManager alloc] init];
     hookEmoteSizes();
-    emoteQueue = dispatch_queue_create("com.gilesgc.freemote.emotes", DISPATCH_QUEUE_SERIAL);
+    videoLookups = [[NSMutableDictionary alloc] init];
     reactNativeEmoteQueue = dispatch_queue_create("com.gilesgc.freemote.react-native-emotes", DISPATCH_QUEUE_SERIAL);
     emoteManager.channelEmotesChanged = ^(NSString *channelID) {
         sendEmoteTable(channelID);
