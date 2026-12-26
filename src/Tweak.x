@@ -12,6 +12,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+#import <string.h>
 
 // Emote tokens we inject get this ID prefix, so their image requests can be recognized and redirected
 #define FMEmoteIDPrefix @"freemote_"
@@ -180,21 +181,52 @@ static void loadVideoEmotes(NSString *videoID, dispatch_block_t completion) {
 // Chat history (ChatHistory, and TheaterPortalPreload up to 31.x) and VOD chat (VideoCommentsBy*) come from GQL instead of
 // KMPMobileChat
 static NSSet<NSString *> *chatHistoryOperations;
+static NSArray<NSString *> *heldOperationNames;
 
 static char gqlOperationsKey;
 
-// The GQL operations in a request: its body is one operation or a batch of them. A request is looked at by several
-// checks, so an immutable one keeps them rather than having its body parsed each time.
+// Skip parsing unrelated requests. An operation name must occur literally in unescaped UTF-8 JSON.
+// Leave escapes and UTF-16/32 (zero bytes) to the parser. A match in a variable just means we parse as usual.
+static BOOL mayHaveHeldOperation(NSData *body) {
+    const char *bytes = body.bytes;
+    NSUInteger length = body.length;
+    if(!length || memchr(bytes, '\\', length) || memchr(bytes, 0, length))
+        return YES;
+    for(NSString *name in heldOperationNames) {
+        const char *token = name.UTF8String;
+        size_t size = strlen(token);
+        if(size > length)
+            continue;
+        const char *limit = bytes + (length - size + 1);
+        const char *p = bytes;
+        while((p = memchr(p, *token, limit - p))) {
+            if(!memcmp(p, token, size))
+                return YES;
+            p++;
+        }
+    }
+    return NO;
+}
+
+// Keep the whole batch if any operation might need us, so responses still match by index.
+// Several checks look at a request, so an immutable one keeps the result.
 static NSArray *gqlOperations(NSURLRequest *request) {
-    if(![request.URL.host isEqualToString:@"gql.twitch.tv"] || !request.HTTPBody)
+    if(![request.URL.host isEqualToString:@"gql.twitch.tv"])
         return @[];
     BOOL immutable = ![request isKindOfClass:[NSMutableURLRequest class]];
     NSArray *operations = immutable ? objc_getAssociatedObject(request, &gqlOperationsKey) : nil;
     if(operations)
         return operations;
 
-    id json = [NSJSONSerialization JSONObjectWithData:request.HTTPBody options:0 error:nil];
-    operations = [json isKindOfClass:[NSArray class]] ? json : @[json ?: @{}];
+    NSData *body = request.HTTPBody;
+    if(!body)
+        return @[];
+    if(mayHaveHeldOperation(body)) {
+        id json = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+        operations = [json isKindOfClass:[NSArray class]] ? json : @[json ?: @{}];
+    } else {
+        operations = @[];
+    }
     if(immutable)
         objc_setAssociatedObject(request, &gqlOperationsKey, operations, OBJC_ASSOCIATION_RETAIN);
     return operations;
@@ -2564,6 +2596,7 @@ static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tok
         sendEmoteTable(channelID);
     };
     chatHistoryOperations = [NSSet setWithArray:@[@"ChatHistory", @"TheaterPortalPreload", @"VideoCommentsByContentOffset", @"VideoCommentsByCursor"]];
+    heldOperationNames = [chatHistoryOperations.allObjects arrayByAddingObjectsFromArray:@[@"EmoteCard", @"ChatEmoteSets"]];
     channelIDsByName = [[NSMutableDictionary alloc] init];
     channelIDsByMessageID = [[NSCache alloc] init];
     channelIDsByMessageID.countLimit = 5000;
