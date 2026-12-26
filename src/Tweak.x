@@ -1681,6 +1681,13 @@ static BOOL sendLateHistory(NSString *channelLogin, NSDictionary *data) {
 }
 
 static dispatch_queue_t reactNativeEmoteQueue; // serial, so a channel's last table sent is its newest
+// Both only on reactNativeEmoteQueue
+static NSMutableDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *sentEmoteTables; // by channel, what the current JS runtime has
+static NSMutableSet<NSString *> *waitingEmoteTables; // channels with a send coming up
+
+// Each table sent redraws its channel's chat, and providers often finish together (slow ones all give up and use their
+// saved emotes at the same time), so changes this close to the first one go out with it
+#define FMEmoteTableDelay 0.1
 
 #define FMReactNativeReadyMessage @"[Freemote] Ready for emote tables"
 
@@ -1694,13 +1701,22 @@ static void sendEmoteTableNow(NSString *channelID) {
     [nameRegistry enumerateKeysAndObjectsUsingBlock:^(NSString *name, FMEmote *emote, BOOL *stop) {
         names[name] = freemoteEmoteID(emote);
     }];
+    if([names isEqual:sentEmoteTables[channelID]])
+        return;
+    sentEmoteTables[channelID] = names;
     [instance callFunctionOnJSModule:@"Freemote" method:@"setEmotes" args:@[channelID, names]];
     FMLogFirst(10, "Sent %lu emote names for channel %@ to React Native", (unsigned long)names.count, channelID);
 }
 
 static void sendEmoteTable(NSString *channelID) {
     dispatch_async(reactNativeEmoteQueue, ^{
-        sendEmoteTableNow(channelID);
+        if([waitingEmoteTables containsObject:channelID])
+            return;
+        [waitingEmoteTables addObject:channelID];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(FMEmoteTableDelay * NSEC_PER_SEC)), reactNativeEmoteQueue, ^{
+            [waitingEmoteTables removeObject:channelID];
+            sendEmoteTableNow(channelID);
+        });
     });
 }
 
@@ -1733,6 +1749,9 @@ static void watchForReactNativeReady(void) {
                 return;
             atomic_store(&reactNativeReadyForEmotes, true);
             dispatch_async(reactNativeEmoteQueue, ^{
+                // A new runtime has no tables. Cleared here and not when it starts loading, since a send to the old one
+                // can still be running then.
+                [sentEmoteTables removeAllObjects];
                 for(NSString *channelID in emoteManager.channelNameRegistries)
                     sendEmoteTableNow(channelID);
             });
@@ -2736,6 +2755,8 @@ static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tok
     hookEmoteSizes();
     videoLookups = [[NSMutableDictionary alloc] init];
     reactNativeEmoteQueue = dispatch_queue_create("com.gilesgc.freemote.react-native-emotes", DISPATCH_QUEUE_SERIAL);
+    sentEmoteTables = [[NSMutableDictionary alloc] init];
+    waitingEmoteTables = [[NSMutableSet alloc] init];
     emoteManager.channelEmotesChanged = ^(NSString *channelID) {
         sendEmoteTable(channelID);
     };
