@@ -98,7 +98,7 @@
       });
   }
 
-  // Same as isInvisibleCharacter in Tweak.x: these at either end of a word don't keep it from matching
+  // Same as isInvisibleCharacter in FMEmoteMatching.m: these at either end of a word don't keep it from matching
   function isInvisible(c) {
     return c < 0x20 || (c >= 0x7F && c <= 0x9F) || c === 0xA0 || c === 0xAD || c === 0x034F || c === 0x115F || c === 0x1160 || c === 0x1680 || c === 0x180E
       || (c >= 0x2000 && c <= 0x200F) || c === 0x2028 || c === 0x2029 || c === 0x202F || (c >= 0x205F && c <= 0x2064)
