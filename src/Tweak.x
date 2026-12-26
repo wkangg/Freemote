@@ -2447,41 +2447,50 @@ static void hookEmoteSizes(void) {
     }
 }
 
+static CGFloat emoteAttachmentWidth(NSTextStorage *textStorage, NSUInteger index, FMEmote *emote) {
+    NSTextAttachment *attachment = [textStorage attribute:NSAttachmentAttributeName atIndex:index effectiveRange:NULL];
+    return [attachment isKindOfClass:[NSTextAttachment class]] ? emoteImageSize(emote, attachment.bounds.size).width : 0;
+}
+
 // The width an emote takes in the line. A zero-width emote is drawn over the emote before it: the emotes in such a
 // stack start in the same place and take up as much space as the widest one. Each one after the first is centered
 // as far as it can be, since an image can't start further left than the one before it.
 static CGFloat emoteAdvance(NSDictionary<NSNumber *, TWMessageEmoteToken *> *tokens, NSTextStorage *textStorage, NSUInteger index, CGSize size) {
-    BOOL (^isOverlay)(NSUInteger) = ^BOOL(NSUInteger i) {
-        return i > 0 && i < textStorage.length && tokens[@(i - 1)] && emoteForToken(tokens[@(i)]).isZeroWidth;
-    };
-    CGFloat (^width)(NSUInteger) = ^CGFloat(NSUInteger i) {
-        if(i == index)
-            return emoteImageSize(emoteForToken(tokens[@(i)]), size).width;
-        NSTextAttachment *attachment = [textStorage attribute:NSAttachmentAttributeName atIndex:i effectiveRange:NULL];
-        return [attachment isKindOfClass:[NSTextAttachment class]] ? emoteImageSize(emoteForToken(tokens[@(i)]), attachment.bounds.size).width : 0;
-    };
+    TWMessageEmoteToken *token = tokens[@(index)];
+    FMEmote *emote = emoteForToken(token);
+    CGFloat width = emoteImageSize(emote, size).width;
+    NSUInteger length = textStorage.length;
+    if(!token || index >= length)
+        return width;
 
+    // The narrowest overlay up to this one has the rightmost centered start. The base always starts at zero.
     NSUInteger first = index, last = index;
-    while(isOverlay(first))
-        first--;
-    while(isOverlay(last + 1))
-        last++;
-    if(first == last)
-        return width(index);
-
-    CGFloat stackWidth = 0;
-    for(NSUInteger i = first; i <= last; i++)
-        stackWidth = MAX(stackWidth, width(i));
-    // Where this emote's image and the next one's start, from the left of the stack
-    CGFloat start = 0, nextStart = stackWidth;
-    for(NSUInteger i = first + 1; i <= last; i++) {
-        CGFloat centered = MAX(start, (stackWidth - width(i)) / 2);
-        if(i > index) {
-            nextStart = centered;
+    CGFloat stackWidth = MAX(0, width), narrowestOverlay = width, nextWidth = 0;
+    while(first > 0 && emote.isZeroWidth) {
+        TWMessageEmoteToken *previous = tokens[@(first - 1)];
+        if(!previous)
             break;
-        }
-        start = centered;
+        narrowestOverlay = MIN(narrowestOverlay, width);
+        first--;
+        emote = emoteForToken(previous);
+        width = emoteAttachmentWidth(textStorage, first, emote);
+        stackWidth = MAX(stackWidth, width);
     }
+    while(last + 1 < length) {
+        FMEmote *next = emoteForToken(tokens[@(last + 1)]);
+        if(!next.isZeroWidth)
+            break;
+        last++;
+        CGFloat overlayWidth = emoteAttachmentWidth(textStorage, last, next);
+        if(last == index + 1)
+            nextWidth = overlayWidth;
+        stackWidth = MAX(stackWidth, overlayWidth);
+    }
+    if(first == last)
+        return width;
+
+    CGFloat start = first == index ? 0 : (stackWidth - narrowestOverlay) / 2;
+    CGFloat nextStart = last == index ? stackWidth : MAX(start, (stackWidth - nextWidth) / 2);
     FMLogFirst(5, "Emote at %lu is stacked with %lu others, %.1fpt wide", (unsigned long)index, (unsigned long)(last - first), stackWidth);
     return MAX(FMMinimumEmoteAdvance, nextStart - start);
 }
