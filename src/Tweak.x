@@ -229,6 +229,14 @@ static NSArray *gqlOperations(NSURLRequest *request) {
     return operations;
 }
 
+// The variables of an operation with this name (empty if it has none), or nil for any other operation
+static NSDictionary *gqlOperationVariables(NSDictionary *operation, NSString *name) {
+    if(![operation isKindOfClass:[NSDictionary class]] || ![name isEqual:operation[@"operationName"]])
+        return nil;
+    NSDictionary *variables = operation[@"variables"];
+    return [variables isKindOfClass:[NSDictionary class]] ? variables : @{};
+}
+
 // Calls the block with each operation in the request and its response: one, or a batch of them
 static void enumerateGQLResponses(id json, NSURLRequest *request, void (^block)(NSDictionary *operation, id response)) {
     NSArray *operations = gqlOperations(request);
@@ -477,10 +485,7 @@ static FMEmote *layoutEmoteCardEmote; // @synchronized([FMEmote class])
 
 // Our emote that an EmoteCard operation asks for, or nil
 static FMEmote *emoteCardEmoteFor(NSDictionary *operation) {
-    if(![operation isKindOfClass:[NSDictionary class]] || ![@"EmoteCard" isEqual:operation[@"operationName"]])
-        return nil;
-    NSDictionary *variables = operation[@"variables"];
-    NSString *freemoteID = [variables isKindOfClass:[NSDictionary class]] ? variables[@"emoteID"] : nil;
+    NSString *freemoteID = gqlOperationVariables(operation, @"EmoteCard")[@"emoteID"];
     NSString *emoteID = emoteIDFromFreemoteID(freemoteID);
     if(!emoteID)
         return nil;
@@ -495,7 +500,7 @@ static BOOL isEmoteCardRequest(NSURLRequest *request) {
     BOOL isEmoteCard = NO;
     FMEmote *emote;
     for(NSDictionary *operation in gqlOperations(request)) {
-        if([operation isKindOfClass:[NSDictionary class]] && [@"EmoteCard" isEqual:operation[@"operationName"]]) {
+        if(gqlOperationVariables(operation, @"EmoteCard")) {
             isEmoteCard = YES;
             emote = emoteCardEmoteFor(operation);
         }
@@ -542,10 +547,7 @@ static void addEmoteCards(id json, NSURLRequest *request) {
 
 // The channel of a ChatEmoteSets operation, or nil for any other operation
 static NSString *emoteSetsChannelIDFor(NSDictionary *operation) {
-    if(![operation isKindOfClass:[NSDictionary class]] || ![@"ChatEmoteSets" isEqual:operation[@"operationName"]])
-        return nil;
-    NSDictionary *variables = operation[@"variables"];
-    NSString *channelID = [variables isKindOfClass:[NSDictionary class]] ? variables[@"channelID"] : nil;
+    NSString *channelID = gqlOperationVariables(operation, @"ChatEmoteSets")[@"channelID"];
     return FMIsChannelID(channelID) ? channelID : nil;
 }
 
@@ -954,10 +956,7 @@ static BOOL sendLateHistory(NSString *channelLogin, NSDictionary *data);
 
 // The channel a React Native ChatHistory operation asks for (the native one has no channelLogin), or nil
 static NSString *chatHistoryChannelLoginFor(NSDictionary *operation) {
-    if(![operation isKindOfClass:[NSDictionary class]] || ![@"ChatHistory" isEqual:operation[@"operationName"]])
-        return nil;
-    NSDictionary *variables = operation[@"variables"];
-    NSString *login = [variables isKindOfClass:[NSDictionary class]] ? variables[@"channelLogin"] : nil;
+    NSString *login = gqlOperationVariables(operation, @"ChatHistory")[@"channelLogin"];
     if(![login isKindOfClass:[NSString class]] || !login.length)
         return nil;
     // It goes into a URL
