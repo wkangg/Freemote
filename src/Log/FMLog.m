@@ -42,10 +42,17 @@ void FMLogMessage(NSString *format, ...) {
             [line writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil];
             return;
         }
-        unsigned long long size = [handle seekToEndOfFile];
-        [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-        [handle closeFile];
-        if(size < kMaxLogSize)
+        // The versions without an error throw, e.g. when the disk is full. Not logged with FMLog, which would end up here again
+        unsigned long long size = 0;
+        BOOL written = NO;
+        if([handle seekToEndReturningOffset:&size error:nil]) {
+            written = [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding] error:nil];
+            // Drop what did get written, as half a character would make the whole log unreadable
+            if(!written)
+                [handle truncateAtOffset:size error:nil];
+        }
+        [handle closeAndReturnError:nil];
+        if(!written || size < kMaxLogSize)
             return;
         // Keep the newer half, from the start of a line
         NSData *data = [NSData dataWithContentsOfFile:path];
