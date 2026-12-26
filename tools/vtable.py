@@ -9,7 +9,7 @@ import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from objcdump import MachO, u32, i32
 
-# Keep in sync with Tweak.x
+# Keep in sync with Tweak.x (these) and src/Swift/FMSwift.m (the class metadata layout below)
 VTABLE_OFFSET, VTABLE_SIZE, IMAGE_SIZE_INDEX, FONT_INDEX = 21, 39, 23, 28
 
 
