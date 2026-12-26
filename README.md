@@ -34,6 +34,9 @@ To build an IPA yourself, run the `CI` workflow by hand with a direct link to a 
 gh workflow run build.yml -R wkangg/Freemote --ref master -f ipa_url=<decrypted IPA URL>
 ```
 
+The run fails without an IPA if [`tools/check.py`](tools/README.md) finds something in that Twitch version Freemote no
+longer matches.
+
 ## Build
 
 - The debs need [Theos](https://theos.dev).

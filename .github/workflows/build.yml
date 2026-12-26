@@ -2,6 +2,9 @@ name: CI
 
 on:
   push:
+  # Builds pull requests from forks. Their code is untrusted: this event gives it a read-only token and no secrets, so
+  # never switch it to pull_request_target.
+  pull_request:
   workflow_dispatch:
     inputs:
       ipa_url:
@@ -21,14 +24,20 @@ permissions:
 # toolchain still follow their latest versions.
 jobs:
   deb:
-    if: ${{ github.event_name == 'push' }}
+    # Pull requests from this repo are already built by their push
+    if: >-
+      ${{ github.event_name == 'push' || (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-24.04
     concurrency:
       group: deb-${{ github.ref }}
       cancel-in-progress: true
 
     steps:
+      # Nothing here pushes, and a fork's build shouldn't find a token in git config
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Get package info
         id: package_info
@@ -36,17 +45,8 @@ jobs:
           echo "id=$(grep "^Package:" control | cut -d' ' -f2)" >> $GITHUB_OUTPUT
           echo "commit=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
 
-      - name: Theos cache key
-        run: echo "theos_heads=$(git ls-remote https://github.com/theos/theos HEAD | cut -f 1)-$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)" >> $GITHUB_ENV
-
-      - name: Cache theos
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ github.workspace }}/theos
-          key: ${{ runner.os }}-${{ env.theos_heads }}
-
       - name: Setup theos
-        uses: Randomblock1/theos-action@184d67154adbc25eb9b11694b9a51fdb55dee51d # v1.6
+        uses: ./.github/actions/setup-theos
 
       - name: Build rootless deb
         run: make package
@@ -115,17 +115,8 @@ jobs:
           # the renamed IPA out of packages/
           echo "version=$(echo $info | xmlstarlet sel -t -v "/plist/dict/key[text()=\"CFBundleShortVersionString\"]/following-sibling::*[1]/text()" | tr -cd '0-9A-Za-z._-')" >> $GITHUB_OUTPUT
 
-      - name: Theos cache key
-        run: echo "theos_heads=$(git ls-remote https://github.com/theos/theos HEAD | cut -f 1)-$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)" >> $GITHUB_ENV
-
-      - name: Cache theos
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ github.workspace }}/theos
-          key: ${{ runner.os }}-${{ env.theos_heads }}
-
       - name: Setup theos
-        uses: Randomblock1/theos-action@184d67154adbc25eb9b11694b9a51fdb55dee51d # v1.6
+        uses: ./.github/actions/setup-theos
 
       - name: Checkout theos-jailed
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,6 +154,11 @@ jobs:
           name="$(grep "^Name:" control | cut -d' ' -f2)_${APP_VERSION}-${COMMIT}"
           mv -f packages/*.ipa "packages/$name.ipa"
           echo "name=$name" >> $GITHUB_OUTPUT
+
+      # Before the upload, so an IPA that fails can't be released. This only prints the renamed IPA's path and what's
+      # inside it, never the URL it came from.
+      - name: Check IPA
+        run: python3 -I tools/check.py packages/*.ipa
 
       - name: Upload artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
