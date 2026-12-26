@@ -47,6 +47,38 @@ function chat() {
   return {...api, row};
 }
 
+test('unused tables can be replaced or dropped without indexing, and rows share the first lookup', () => {
+  const {row, setEmotes} = chat();
+  let reads = 0;
+  const names = id => Object.freeze({get K1() { reads++; return id; }});
+  setEmotes(42, names('old'));
+  setEmotes(43, names('dropped'));
+  setEmotes(43, undefined);
+  setEmotes(42, names('current'));
+  expect(reads).toBe(0);
+  const message = {body: 'K1'};
+  expect(row().render(message, '43')).toBe(message);
+  expect(row().render(message).emotes[0].id).toBe('current');
+  expect(row().render({body: 'K1'}).emotes[0].id).toBe('current');
+  expect(reads).toBe(1);
+});
+
+test('only own enumerable string IDs match, including special keys and distinct Unicode spellings', () => {
+  const {row, setEmotes} = chat();
+  const names = Object.create({inherited: 'ignore'});
+  Object.defineProperty(names, 'hidden', {value: 'ignore'});
+  Object.defineProperty(names, '__proto__', {value: 'proto', enumerable: true});
+  Object.assign(names, {
+    hasOwnProperty: 'own', constructor: 'ctor', 0: 'zero', bad: 123, nil: null, boxed: new String('x'),
+    '\u00e9': 'composed', 'e\u0301': 'decomposed', '😀': 'emoji'
+  });
+  setEmotes(42, Object.freeze(names));
+  const body = 'inherited hidden toString bad nil boxed __proto__ hasOwnProperty constructor 0 \u00e9 e\u0301 😀';
+  expect(row().render({body}).emotes.map(e => e.id)).toEqual([
+    'proto', 'own', 'ctor', 'zero', 'composed', 'decomposed', 'emoji'
+  ]);
+});
+
 test('only actual matches trigger updates, including the first table, replacements and removals', () => {
   const {row, setEmotes, setDeletedHistoryMessages} = chat();
   const a = row(), b = row(), text = row();
