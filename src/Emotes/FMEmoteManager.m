@@ -123,7 +123,7 @@ enum { FMEmoteBucketCount = 64 };
         BOOL preview = state == FMRequestPreview;
         BOOL unchanged = pendingInfo && (pendingInfo == info || [pendingInfo isEqual:info]);
         pendingInfo = !answered && (preview || state == FMRequestPending) ? info : nil;
-        if(answered && (state != FMRequestSucceeded || unchanged))
+        if(answered && state != FMRequestSucceeded)
             return;
         BOOL first = !answered && !preview;
         if(first)
@@ -131,7 +131,15 @@ enum { FMEmoteBucketCount = 64 };
         NSArray<FMEmote *> *emotes = unchanged ? nil : info ? parse(info) : @[];
         dispatch_async(self->_queue, ^{
             NSMutableArray *lists = channelID ? self->_channelLists[channelID] : self->_globalLists;
-            [self->_previews removeObject:lists[index]];
+            if(unchanged && !first) {
+                // The fallback already published these names, but another channel may have replaced a shared ID since.
+                if([self registerIDs:lists[index]])
+                    [self emotesChangedForChannel:channelID];
+                return;
+            }
+            NSArray<FMEmote *> *previous = lists[index];
+            BOOL replacesPreview = emotes && [self->_previews containsObject:previous];
+            [self->_previews removeObject:previous];
             // Promote an unchanged preview in place. A live empty list or channel 404 clears its names.
             if(emotes)
                 lists[index] = emotes;
@@ -139,6 +147,8 @@ enum { FMEmoteBucketCount = 64 };
                 [self->_previews addObject:emotes];
             // Even with none of its own: the first publish is what gives a channel its table (globals included)
             BOOL updatedIDs = [self publishEmotes:lists[index] channelID:channelID];
+            if(replacesPreview)
+                [self withdrawIDs:previous];
             if(!unchanged || updatedIDs)
                 [self emotesChangedForChannel:channelID];
             if(first)
@@ -195,16 +205,17 @@ static NSDictionary<NSString *, FMEmote *> *addNames(NSDictionary<NSString *, FM
     return nameRegistry;
 }
 
-// Adds the emotes from a request that just finished, and rebuilds the channel's name registry from every list so far, or
-// (channelID nil) the global one and every channel's. Returns whether any IDs changed. Only on _queue.
-- (BOOL)publishEmotes:(NSArray<FMEmote *> *)emotes channelID:(NSString *)channelID {
-    // Register IDs before publishing names. A preview must not replace live metadata for a shared ID.
+// Makes the emotes available by ID, and returns whether any IDs changed. A preview must not replace live metadata for a
+// shared ID. Only on _queue.
+- (BOOL)registerIDs:(NSArray<FMEmote *> *)emotes {
     BOOL preview = [_previews containsObject:emotes], updatedIDs = NO;
     for(FMEmote *emote in emotes) {
         NSString *emoteID = emote.emoteID;
+        // FFZ's sizes come separately, and can be in before a late response
         NSNumber *ratio = _ffzAspectRatios[emoteID];
         if(ratio)
             emote.aspectRatio = ratio.doubleValue;
+        // Lock one entry at a time for readers on the UI thread
         NSMutableDictionary *bucket = _emoteBuckets[emoteID.hash % FMEmoteBucketCount];
         @synchronized(bucket) {
             FMEmote *existing = bucket[emoteID];
@@ -214,6 +225,40 @@ static NSDictionary<NSString *, FMEmote *> *addNames(NSDictionary<NSString *, FM
             updatedIDs = YES;
         }
     }
+    return updatedIDs;
+}
+
+// Drops the IDs that only a replaced preview supplied. An ID that a confirmed list registered has a different emote
+// object by now, and one that another preview still shows is handed over to it. Only on _queue.
+- (void)withdrawIDs:(NSArray<FMEmote *> *)emotes {
+    NSMutableDictionary<NSString *, FMEmote *> *previewed = [NSMutableDictionary dictionary];
+    for(NSArray<FMEmote *> *list in _previews) {
+        for(FMEmote *emote in list)
+            previewed[emote.emoteID] = emote;
+    }
+    for(FMEmote *emote in emotes) {
+        NSString *emoteID = emote.emoteID;
+        FMEmote *other = previewed[emoteID];
+        NSNumber *ratio = _ffzAspectRatios[emoteID];
+        if(ratio)
+            other.aspectRatio = ratio.doubleValue;
+        NSMutableDictionary *bucket = _emoteBuckets[emoteID.hash % FMEmoteBucketCount];
+        @synchronized(bucket) {
+            if(bucket[emoteID] != emote)
+                continue;
+            if(other)
+                bucket[emoteID] = other;
+            else
+                [bucket removeObjectForKey:emoteID];
+        }
+    }
+}
+
+// Adds the emotes from a request that just finished, and rebuilds the channel's name registry from every list so far, or
+// (channelID nil) the global one and every channel's. Returns whether any IDs changed. Only on _queue.
+- (BOOL)publishEmotes:(NSArray<FMEmote *> *)emotes channelID:(NSString *)channelID {
+    // Register IDs before publishing names so image URLs resolve
+    BOOL updatedIDs = [self registerIDs:emotes];
     // The picker and history can time out before the fallback. Keep previews out of their snapshots even then.
     NSDictionary *globals = channelID ? self.globalNameRegistry : addNames(@{}, _globalLists, _previews);
     NSMutableDictionary *confirmed = [self.confirmedNames mutableCopy];

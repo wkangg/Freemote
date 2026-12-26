@@ -137,6 +137,16 @@ static id savedJSON(NSURL *file, FMResponseCheck check) {
     return check(json) ? json : nil;
 }
 
+// Emptying the file makes savedJSON reject it when it can't be deleted. Not atomically: that needs the same access to the
+// folder as deleting does.
+static void discardSavedJSON(NSURL *file) {
+    NSError *error;
+    if([NSFileManager.defaultManager removeItemAtURL:file error:&error] || ![NSFileManager.defaultManager fileExistsAtPath:file.path])
+        return;
+    if(![NSData.data writeToURL:file options:0 error:&error])
+        FMLogFirst(3, "Couldn't discard %@: %@", file.lastPathComponent, error.localizedDescription);
+}
+
 // Chat only waits a few seconds for its emotes. If we use a saved copy the handler still gets the live answer.
 - (void)getJSON:(NSString *)urlString check:(FMResponseCheck)check forChannel:(BOOL)forChannel handler:(FMJSONHandler)handler {
     NSURL *url = [NSURL URLWithString:urlString], *file = savedResponseURL(url);
@@ -187,7 +197,7 @@ static id savedJSON(NSURL *file, FMResponseCheck check) {
             if(!error && status == 404 && forChannel) {
                 FMLog("No account at %@ (%.1fs)", url, duration);
                 if(file)
-                    [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+                    discardSavedJSON(file);
                 handler(nil, FMRequestSucceeded);
                 return;
             }
