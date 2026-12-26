@@ -41,25 +41,15 @@ static BOOL isSwiftDictionaryStorage(Class cls) {
     return NO;
 }
 
-// A Swift [Int: SomeClass] as an NSDictionary, or nil for a kind this doesn't read. It's one reference to storage laid out
-// as the Swift ABI fixes it: the count at 16, log2 of the bucket count at 32, the keys and values at 48 and 56, and a
-// bitmap of the buckets in use from 64.
-NSDictionary<NSNumber *, id> *swiftIntKeyedDictionary(const uint8_t *value) {
-    uint64_t reference = *(const uint64_t *)value;
-    // Bits 62 and 63 are an NSDictionary it was bridged from, which one built in Swift isn't
-    if(reference < FMLeastValidPointer || reference >> 62)
-        return nil;
-    const uint8_t *storage = (const uint8_t *)(uintptr_t)reference;
-    // Held while it's read, so a change to the property meanwhile copies it rather than freeing it
-    __attribute__((objc_precise_lifetime)) id owner = (__bridge id)(void *)storage;
-    if(!isSwiftDictionaryStorage(object_getClass(owner)))
-        return nil;
-    NSInteger count = *(const NSInteger *)(storage + 16);
-    int8_t scale = *(const int8_t *)(storage + 32);
-    if(!count)
-        return @{};
-    if(count < 0 || scale < 0 || scale > 24 || count > (1L << scale))
-        return nil;
+@interface FMSwiftDictionarySnapshot : NSObject
+@property (nonatomic, strong) id storage;
+@property (nonatomic, strong) NSDictionary<NSNumber *, id> *dictionary;
+@end
+
+@implementation FMSwiftDictionarySnapshot
+@end
+
+static NSDictionary<NSNumber *, id> *readIntKeyedDictionary(const uint8_t *storage, NSInteger count, int8_t scale) {
     const NSInteger *keys = *(const NSInteger *const *)(storage + 48);
     void *const *values = *(void *const *const *)(storage + 56);
     const uint64_t *bitmap = (const uint64_t *)(storage + 64);
@@ -70,6 +60,47 @@ NSDictionary<NSNumber *, id> *swiftIntKeyedDictionary(const uint8_t *value) {
             dictionary[@(keys[bucket])] = element;
     }
     return dictionary.count == (NSUInteger)count ? dictionary : nil;
+}
+
+// A Swift [Int: SomeClass] as an NSDictionary, or nil for a kind this doesn't read. It's one reference to storage laid out
+// as the Swift ABI fixes it: the count at 16, log2 of the bucket count at 32, the keys and values at 48 and 56, and a
+// bitmap of the buckets in use from 64.
+NSDictionary<NSNumber *, id> *swiftIntKeyedDictionary(const uint8_t *value, id container) {
+    uint64_t reference = *(const uint64_t *)value;
+    // Bits 62 and 63 are an NSDictionary it was bridged from, which one built in Swift isn't
+    if(reference < FMLeastValidPointer || reference >> 62)
+        return nil;
+    const uint8_t *storage = (const uint8_t *)(uintptr_t)reference;
+    // Keep the storage alive through the read and, if cached, force Swift to copy it on mutation.
+    __attribute__((objc_precise_lifetime)) id owner = (__bridge id)(void *)storage;
+    if(!isSwiftDictionaryStorage(object_getClass(owner)))
+        return nil;
+    NSInteger count = *(const NSInteger *)(storage + 16);
+    int8_t scale = *(const int8_t *)(storage + 32);
+    if(!count)
+        return @{};
+    if(count < 0 || scale < 0 || scale > 24 || count > (1L << scale))
+        return nil;
+    // For small maps, rebuilding can cost less than synchronizing and attaching a snapshot.
+    if(count <= 3)
+        return readIntKeyedDictionary(storage, count, scale);
+
+    // One snapshot per container. Holding the storage also prevents its address being reused for another map.
+    static char snapshotKey;
+    @synchronized(container) {
+        FMSwiftDictionarySnapshot *snapshot = objc_getAssociatedObject(container, &snapshotKey);
+        if(snapshot.storage == owner)
+            return snapshot.dictionary;
+
+        NSDictionary *dictionary = readIntKeyedDictionary(storage, count, scale);
+        if(dictionary) {
+            snapshot = [FMSwiftDictionarySnapshot new];
+            snapshot.storage = owner;
+            snapshot.dictionary = dictionary;
+            objc_setAssociatedObject(container, &snapshotKey, snapshot, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return dictionary;
+    }
 }
 
 // The vtable entry for the Swift method behind an ObjC method: the ObjC method is a thunk that calls it directly, so

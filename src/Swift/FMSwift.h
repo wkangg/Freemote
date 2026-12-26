@@ -15,8 +15,9 @@ id swiftIvar(id object, const char *name);
 const uint8_t *ivarAddress(id object, const char *name);
 // A Swift String's value, or nil for a kind this doesn't read
 NSString *swiftString(const uint8_t *value);
-// A Swift [Int: SomeClass] as an NSDictionary, or nil for a kind this doesn't read
-NSDictionary<NSNumber *, id> *swiftIntKeyedDictionary(const uint8_t *value);
+// A Swift [Int: SomeClass] as an NSDictionary, or nil for a kind this doesn't read. The object holding the
+// value keeps its last conversion for repeated lookups.
+NSDictionary<NSNumber *, id> *swiftIntKeyedDictionary(const uint8_t *value, id container);
 
 #pragma mark - Methods
 

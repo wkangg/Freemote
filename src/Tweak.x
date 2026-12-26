@@ -2357,7 +2357,7 @@ static NSDictionary<NSNumber *, TWMessageEmoteToken *> *emoteTokens(TWMessageStr
     } else {
         // 32.0 dropped the getter: read the [Int: TWMessageEmoteToken] itself
         const uint8_t *value = ivarAddress(messageString, "emoteLocationsMap");
-        tokens = value ? swiftIntKeyedDictionary(value) : nil;
+        tokens = value ? swiftIntKeyedDictionary(value, messageString) : nil;
     }
     return [tokens isKindOfClass:[NSDictionary class]] ? tokens : nil;
 }
