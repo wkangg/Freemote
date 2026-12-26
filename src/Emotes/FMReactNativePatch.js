@@ -85,22 +85,30 @@
   var loggedMissingTable = false;
 
   function setEmotes(channelID, names) {
-    var ids = new Map();
-    for (var name in names) {
-      if (Object.prototype.hasOwnProperty.call(names, name) && typeof names[name] === 'string')
-        ids.set(name, names[name]);
-    }
     channelID = String(channelID);
     var table = emoteTables.get(channelID);
     if (!table)
       emoteTables.set(channelID, table = {messages: new WeakMap(), version: 0});
-    table.ids = ids;
+    // Native sends a fresh dictionary for every loaded channel, even ones with no rows on screen.
+    table.names = names;
+    table.ids = null;
     table.version++;
     var listeners = tableListeners.get(channelID);
     if (listeners)
       listeners.forEach(function (listener) {
         listener(table);
       });
+  }
+
+  // Build once on first use. Looking up arbitrary chat words as object keys interns them in Hermes.
+  function emoteIDs(names) {
+    var ids = new Map(), keys = Object.keys(names || {});
+    for (var i = 0; i < keys.length; i++) {
+      var name = keys[i], id = names[name];
+      if (typeof id === 'string')
+        ids.set(name, id);
+    }
+    return ids;
   }
 
   // Same as isInvisibleCharacter in FMEmoteMatching.m: these at either end of a word don't keep it from matching
@@ -199,6 +207,10 @@
       if (cached && cached.version === table.version)
         return cached.message;
       var original = Array.isArray(message.emotes) ? message.emotes : null;
+      if (!table.ids) {
+        table.ids = emoteIDs(table.names);
+        table.names = null;
+      }
       var added = matchingEmotes(message.body, original, table.ids);
       if (cached && canReuseMessage(message, original, added, cached)) {
         cached.version = table.version;
