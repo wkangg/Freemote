@@ -1,0 +1,2 @@
+# Built into the dylib as it is, so a Windows checkout must not turn its line endings into CRLF
+src/Emotes/FMReactNativePatch.js text eol=lf

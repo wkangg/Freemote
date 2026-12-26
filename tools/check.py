@@ -120,7 +120,7 @@ LAYOUTS = [  # (image, type name, all its fields, as 'name : type'); hasKnownCha
 STRINGS = {
     'Twitch': [b'Twitch Global Emote'],
     'TwitchGraphQLAPI': [b'recentChatMessages'],  # + the persisted query hashes from src/Chat/FMChannelPoints.m
-    # The JS patch's hooks (FMReactNativePatch.m) and what Tweak.x matches in React Native traffic
+    # The JS patch's hooks (FMReactNativePatch.js) and what Tweak.x matches in React Native traffic
     'main.jsbundle': [b'Twitch Global Emote', b'EmotePart', b'makeEmoteURL', b'ChatMessageRow', b'toHistoryLines',
         b'useChatHistoryLines', b'LibraryTmiClient', b'onModeration', b'prependHistory', b'historyLoaded',
         b'historyMessageCount', b'pausedWindow', b'createStore', b'cloneElement', b'nativeLoggingHook',
