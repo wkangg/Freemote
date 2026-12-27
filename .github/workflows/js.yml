@@ -1,8 +1,15 @@
 name: JS
 
 on:
+  # The only file this checks, and this workflow. Keep both lists the same.
   push:
+    paths:
+      - "src/Emotes/FMReactNativePatch.js"
+      - ".github/workflows/js.yml"
   pull_request:
+    paths:
+      - "src/Emotes/FMReactNativePatch.js"
+      - ".github/workflows/js.yml"
 
 permissions:
   contents: read
