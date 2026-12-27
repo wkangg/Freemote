@@ -23,9 +23,9 @@ still use.
 
 ## Install
 
-Grab a build from [Actions](https://github.com/wkangg/Freemote/actions):
+Grab a build from the latest [CI runs](https://github.com/wkangg/Freemote/actions/workflows/build.yml):
 
-- **Jailbroken:** install the rootless or rootful `.deb`.
+- **Jailbroken:** install the rootless or rootful `.deb` (every push that changes the tweak builds both).
 - **Sideloaded:** use a Freemote `.ipa`, then sign and install it with your usual tool.
 
 To build an IPA yourself, run the `CI` workflow by hand with a direct link to a decrypted Twitch IPA:

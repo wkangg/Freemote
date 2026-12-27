@@ -1,18 +1,79 @@
 name: Setup Theos
-description: Install Theos, or restore it from the cache when Theos and its SDKs haven't changed
+description: Install the latest Theos, with its toolchain and SDK from the cache when they haven't changed
 
 runs:
   using: composite
   steps:
+    # Theos changes about daily and clones in seconds, so it isn't cached. Its toolchain and SDKs are over a gigabyte to
+    # download and hardly ever change.
+    - name: Clone theos
+      shell: bash
+      run: |
+        clone() { rm -rf theos; git clone -q --depth 1 --recurse-submodules --shallow-submodules -j 8 https://github.com/theos/theos theos; }
+        clone || { sleep 5; clone; }
+
     - name: Theos cache key
       shell: bash
-      run: echo "theos_heads=$(git ls-remote https://github.com/theos/theos HEAD | cut -f 1)-$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)" >> $GITHUB_ENV
+      # ImageOS (e.g. ubuntu24) because the cache holds programs from the runner
+      run: |
+        # On its own line so a failed lookup stops the build, instead of making a key that would match any SDK version
+        sdks=$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)
+        echo "theos_sdks=$ImageOS-$sdks" >> $GITHUB_ENV
 
-    - name: Cache theos
+    # This file is part of the key, so changing what gets removed below, or theos-action's version (which picks the
+    # toolchain), makes a new cache
+    - name: Cache toolchain and SDK
+      id: cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ github.workspace }}/theos
-        key: ${{ runner.os }}-${{ env.theos_heads }}
+        path: |
+          theos/toolchain
+          theos/sdks
+          theos/host-tools
+        key: ${{ runner.os }}-${{ env.theos_sdks }}-${{ hashFiles('.github/actions/setup-theos/action.yml') }}
 
+    # Downloads the toolchain and SDKs into the clone above. It also spends 5 to 30 seconds in apt. The runner already has
+    # all it installs except plistutil, so that's cached too.
     - name: Setup theos
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
       uses: Randomblock1/theos-action@184d67154adbc25eb9b11694b9a51fdb55dee51d # v1.6
+
+    # Theos is 4.5 GB and a build opens under 1 GB of it, so most of a job went to restoring the rest. The cache is saved
+    # after the job, so it's saved without these. Building for another SDK or in Swift means keeping more here.
+    - name: Remove what the builds don't use
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        # The Makefile builds with the latest iOS SDK
+        cd "$THEOS/sdks"
+        latest=$(ls -d iPhoneOS*.sdk | sort -V | tail -1)
+        find . -mindepth 1 -maxdepth 1 -name '*.sdk' ! -name "$latest" -exec rm -rf {} +
+        # Swift for iOS (keeping the link to clang's own headers), static Swift for Linux, the debugger, the package
+        # manager and the editor tools. Theos runs swiftc for its version even in Objective-C projects, so that stays.
+        cd "$THEOS/toolchain/linux"
+        find iphone/lib/swift iphone/lib/swift-5.* -mindepth 1 -maxdepth 1 ! -name clang -exec rm -rf {} +
+        rm -rf host/lib/swift_static host/lib/liblldb* host/lib/libsourcekitd* host/lib/swift/pm
+        find host/bin -mindepth 1 -maxdepth 1 ! -name 'clang' ! -name 'clang++' ! -name 'clang-[0-9]*' ! -name 'swift' \
+          ! -name 'swiftc' ! -name 'swift-frontend' ! -name 'swift-driver' -exec rm -rf {} +
+        du -sh "$THEOS"
+
+    # plistutil gets its own folder that isn't on PATH, because Theos converts plists whenever it finds it there and the
+    # IPA build doesn't want that
+    - name: Keep the tools the runner doesn't have
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        sudo apt-get install -y xmlstarlet
+        mkdir -p "$THEOS/host-tools/bin" "$THEOS/host-tools/plistutil/lib"
+        cp "$(command -v xmlstarlet)" "$THEOS/host-tools/bin/"
+        cd "$THEOS/host-tools/plistutil"
+        cp "$(command -v plistutil)" lib/
+        cp -L "$(ldd lib/plistutil | awk '/libplist/ { print $3 }')" lib/
+        printf '%s\n' '#!/bin/sh' 'lib=$(dirname "$0")/lib' 'LD_LIBRARY_PATH=$lib exec "$lib/plistutil" "$@"' > plistutil
+        chmod +x plistutil
+
+    - name: Use theos
+      shell: bash
+      run: |
+        echo "THEOS=$GITHUB_WORKSPACE/theos" >> $GITHUB_ENV
+        echo "$GITHUB_WORKSPACE/theos/host-tools/bin" >> $GITHUB_PATH

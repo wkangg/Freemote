@@ -1,10 +1,23 @@
 name: CI
 
 on:
+  # Only what can't change the debs is ignored, so a new file builds until it's listed. Keep both lists the same.
   push:
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "tools/**"
+      - "tests/**"
+      - ".github/workflows/js.yml"
   # Builds pull requests from forks. Their code is untrusted: this event gives it a read-only token and no secrets, so
   # never switch it to pull_request_target.
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "tools/**"
+      - "tests/**"
+      - ".github/workflows/js.yml"
   workflow_dispatch:
     inputs:
       ipa_url:
@@ -20,8 +33,8 @@ on:
 permissions:
   contents: read
 
-# Actions and theos-jailed are pinned to commits, so a moved tag or branch can't swap their code. Theos, its SDKs and the
-# toolchain still follow their latest versions.
+# Actions and theos-jailed are pinned to commits, so a moved tag or branch can't swap their code. Theos and its SDKs still
+# follow their default branches.
 jobs:
   deb:
     # Pull requests from this repo are already built by their push
@@ -47,6 +60,10 @@ jobs:
 
       - name: Setup theos
         uses: ./.github/actions/setup-theos
+
+      # Theos converts the debs' plists to binary when it finds plistutil
+      - name: Add plistutil
+        run: echo "$THEOS/host-tools/plistutil" >> $GITHUB_PATH
 
       - name: Build rootless deb
         run: make package
@@ -85,27 +102,42 @@ jobs:
         run: |
           echo "commit=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
 
-      - name: Install dependencies
-        run: |
-          sudo apt update
-          # theos-jailed needs plistutil from libplist >= 2.3 for the OpenStep-format Substrate
-          # Info.plist; 24.04 ships 2.3.0 (22.04's 2.2.0 fails on it and still exits 0)
-          sudo apt install -y rsync llvm xmlstarlet libplist-utils
-
-      - name: Download IPA
+      # Runs in the background while Theos is set up. "Finish downloading IPA" waits for it.
+      - name: Start downloading IPA
         run: |
           # Not passed in through env: the log prints that before the mask applies, and the logs are public
           IPA_URL=$(jq -r .inputs.ipa_url "$GITHUB_EVENT_PATH")
           # GitHub decodes %25, %0D and %0A in the mask, so % is escaped
           echo "::add-mask::${IPA_URL//'%'/'%25'}"
-          # Some file hosts (e.g. catbox) drop long transfers; resume until the file is complete
-          for attempt in $(seq 1 3); do
-            curl -fL -C - --retry 5 --retry-all-errors --retry-delay 3 \
-              -o "${{ github.workspace }}/App.ipa" "$IPA_URL" && break
-            echo "Download interrupted (attempt $attempt), resuming..."
-            sleep 3
-          done
-          zip -T "${{ github.workspace }}/App.ipa"
+          (
+            set +e
+            # Some file hosts (e.g. catbox) drop long transfers; resume until the file is complete
+            for attempt in $(seq 1 3); do
+              curl -fL -C - --retry 5 --retry-all-errors --retry-delay 3 \
+                -o "$GITHUB_WORKSPACE/App.ipa" "$IPA_URL" && break
+              echo "Download interrupted (attempt $attempt), resuming..."
+              sleep 3
+            done
+            zip -T "$GITHUB_WORKSPACE/App.ipa"
+            echo $? > "$RUNNER_TEMP/ipa-status"
+          ) > "$RUNNER_TEMP/ipa.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/ipa-pid"
+
+      # Before the IPA is read, which needs xmlstarlet from here
+      - name: Setup theos
+        uses: ./.github/actions/setup-theos
+
+      - name: Finish downloading IPA
+        run: |
+          # Also stops if the download died without a status, e.g. on a full disk, which would otherwise wait for hours
+          until [ -s "$RUNNER_TEMP/ipa-status" ] || ! kill -0 "$(cat "$RUNNER_TEMP/ipa-pid")" 2>/dev/null; do sleep 0.2; done
+          cat "$RUNNER_TEMP/ipa.log"
+          if [ ! -s "$RUNNER_TEMP/ipa-status" ]; then
+            # The log can end mid-line, and ::error:: only works at the start of one
+            printf '\n%s\n' "::error::The IPA download stopped before it finished"
+            exit 1
+          fi
+          exit "$(cat "$RUNNER_TEMP/ipa-status")"
 
       - name: Get IPA Info
         id: ipa_info
@@ -114,9 +146,6 @@ jobs:
           # The IPA is untrusted: only version characters are kept, so the version can't add lines to the outputs or move
           # the renamed IPA out of packages/
           echo "version=$(echo $info | xmlstarlet sel -t -v "/plist/dict/key[text()=\"CFBundleShortVersionString\"]/following-sibling::*[1]/text()" | tr -cd '0-9A-Za-z._-')" >> $GITHUB_OUTPUT
-
-      - name: Setup theos
-        uses: ./.github/actions/setup-theos
 
       - name: Checkout theos-jailed
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,18 +159,30 @@ jobs:
 
       - name: Install theos-jailed
         run: |
-          ./theos-jailed/install
-          # Remove plistutil again so Theos leaves resource plists as XML, as before
-          sudo dpkg -r libplist-utils
+          # Needs plistutil from libplist >= 2.3 for the OpenStep-format Substrate Info.plist; 24.04 has 2.3.0 (22.04's
+          # 2.2.0 fails on it and still exits 0)
+          PATH="$THEOS/host-tools/plistutil:$PATH" ./theos-jailed/install
+          # Theos would convert the resource plists too if it found plistutil. It's only installed when Theos wasn't cached.
+          if command -v plistutil; then sudo dpkg -r libplist-utils; fi
 
       - name: Build IPA
         run: make package
         env:
           FINALPACKAGE: 1
           SIDELOADED: 1
-          # theos-jailed defaults to zip -9 for final packages, which is slow on a large IPA
-          COMPRESSION: 6
+          # Only stored: "Compress IPA" compresses it on every core, which zip can't
+          COMPRESSION: 0
           IPA: ${{ github.workspace }}/App.ipa
+
+      # zip only uses one core. 7z's level 1 comes out within 2% of zip -6's size.
+      - name: Compress IPA
+        run: |
+          ipa=$(realpath packages/*.ipa)
+          unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
+          rm "$ipa"
+          cd "$RUNNER_TEMP/ipa"
+          # -snl keeps symlinks as links, like zip -y
+          7z a -tzip -mx=1 -snl "$ipa" Payload
 
       - name: Rename IPA
         id: ipa_name
@@ -166,6 +207,8 @@ jobs:
           name: ${{ steps.ipa_name.outputs.name }}
           path: packages/*.ipa
           if-no-files-found: error
+          # An IPA is already compressed
+          compression-level: 0
 
   # Separate from the build, so nothing the build runs gets a token that can write
   release:
