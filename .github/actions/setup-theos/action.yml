@@ -15,7 +15,10 @@ runs:
     - name: Theos cache key
       shell: bash
       # ImageOS (e.g. ubuntu24) because the cache holds programs from the runner
-      run: echo "theos_sdks=$ImageOS-$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)" >> $GITHUB_ENV
+      run: |
+        # On its own line so a failed lookup stops the build, instead of making a key that would match any SDK version
+        sdks=$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)
+        echo "theos_sdks=$ImageOS-$sdks" >> $GITHUB_ENV
 
     # This file is part of the key, so changing what gets removed below, or theos-action's version (which picks the
     # toolchain), makes a new cache
