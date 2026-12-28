@@ -70,6 +70,12 @@ jobs:
         env:
           FINALPACKAGE: 1
 
+      # Only the file names: the package itself keeps its version
+      - name: Replace the version with the commit in the deb names
+        run: |
+          commit=$(git rev-parse --short HEAD)
+          for deb in packages/*.deb; do mv "$deb" "${deb/_*_/_${commit}_}"; done
+
       # Unarchived uploads take one file each, and are named after it
       - name: Upload rootless deb
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
